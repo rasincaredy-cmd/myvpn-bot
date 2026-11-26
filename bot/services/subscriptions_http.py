@@ -12,18 +12,28 @@ from bot.db import repo
 from bot.services import subscriptions
 
 
+async def _resolve_subscription_target(session, token: str):
+    """Ищет сначала персональный токен устройства, затем общий токен пользователя."""
+    device = await repo.get_device_by_sub_token(session, token)
+    if device is not None:
+        user = await repo.get_user_by_id(session, device.user_id)
+        return user, device
+    user = await repo.get_user_by_sub_token(session, token)
+    return user, None
+
+
 async def handle_subscription_feed(request: web.Request) -> web.Response:
     token = request.match_info.get("token", "").strip()
     if not token:
         raise web.HTTPNotFound(text="Subscription token missing")
 
     async with session_scope() as session:
-        user = await repo.get_user_by_sub_token(session, token)
+        user, device = await _resolve_subscription_target(session, token)
         if user is None:
             logger.warning("Запрос подписки с неверным токеном: {}", token[:8])
             raise web.HTTPNotFound(text="Subscription not found or expired")
 
-        data = await subscriptions.build_subscription_data(session, user)
+        data = await subscriptions.build_subscription_data(session, user, device=device)
 
     # Определение формата:
     # 1. Явный query param ?format=json|raw|base64|text
@@ -51,10 +61,10 @@ async def handle_subscription_info_page(request: web.Request) -> web.Response:
         raise web.HTTPNotFound
 
     async with session_scope() as session:
-        user = await repo.get_user_by_sub_token(session, token)
+        user, device = await _resolve_subscription_target(session, token)
         if user is None:
             raise web.HTTPNotFound(text="Подписка не найдена")
-        data = await subscriptions.build_subscription_data(session, user)
+        data = await subscriptions.build_subscription_data(session, user, device=device)
 
     status_color = "#10B981" if data["is_active"] else "#EF4444"
     status_text = "Активна" if data["is_active"] else ("Заблокирована" if data["is_blocked"] else "Истекла")
@@ -246,14 +256,18 @@ async def handle_subscription_unbind(request: web.Request) -> web.Response:
     target_password = str(body.get("password", "")).strip()
 
     async with session_scope() as session:
-        user = await repo.get_user_by_sub_token(session, token)
+        user, device = await _resolve_subscription_target(session, token)
         if user is None:
             return web.json_response({"ok": False, "error": "Subscription not found or expired"}, status=404)
 
         from bot.services.crypto import decrypt
         from bot.handlers.wdtt import _unbind_access
 
-        accesses = await repo.list_wdtt_for_user(session, user.id)
+        accesses = (
+            await repo.list_wdtt_for_device(session, device.id)
+            if device is not None
+            else await repo.list_wdtt_for_user(session, user.id)
+        )
 
         if not target_password or target_password in ("all", "*"):
             for acc in accesses:

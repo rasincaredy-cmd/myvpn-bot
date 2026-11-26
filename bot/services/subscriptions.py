@@ -18,7 +18,7 @@ from sqlalchemy.orm import selectinload
 
 from bot.config import settings
 from bot.db import repo
-from bot.db.models import Peer, PeerStatus, Server, ServerStatus, User, WdttAccess
+from bot.db.models import Device, Peer, PeerStatus, Server, ServerStatus, User, WdttAccess
 from bot.services import amnezia
 from bot.services.amnezia import AmneziaParams, build_peer_conf
 from bot.services.crypto import decrypt
@@ -29,23 +29,28 @@ from bot.utils.timefmt import as_utc, fmt_msk
 async def build_subscription_data(
     session: AsyncSession,
     user: User,
+    *,
+    device: Device | None = None,
 ) -> dict[str, Any]:
-    """Формирует структурированные данные подписки пользователя со всеми активными конфигурациями."""
+    """Формирует структурированные данные подписки пользователя или конкретного устройства."""
     now = datetime.now(timezone.utc)
     expires_utc = as_utc(user.sub_expires_at) if user.sub_expires_at else None
     is_expired = bool(expires_utc and expires_utc <= now)
-    is_active = (not user.is_blocked) and (not is_expired)
+    device_active = True if device is None else (device.status == PeerStatus.ACTIVE)
+    is_active = (not user.is_blocked) and (not is_expired) and device_active
 
     used_bytes = await repo.sub_traffic_used(session, user)
     limit_bytes = user.sub_traffic_limit_bytes
     used_mb = round(used_bytes / (1024 * 1024), 2)
     limit_mb = round(limit_bytes / (1024 * 1024), 2) if limit_bytes else 0.0
 
-    sub_name = "Moschata VPN"
+    sub_name = f"Moschata VPN · {device.label}" if device else "Moschata VPN"
     if user.is_blocked:
         status_desc = "⛔ Аккаунт заблокирован"
     elif is_expired:
         status_desc = f"⚠️ Подписка истекла {fmt_msk(user.sub_expires_at)}"
+    elif device is not None and not device_active:
+        status_desc = "⏸ Устройство на паузе"
     elif user.sub_expires_at:
         status_desc = f"Действует до {fmt_msk(user.sub_expires_at)}"
     else:
@@ -64,6 +69,7 @@ async def build_subscription_data(
                 Peer.user_id == user.id,
                 Peer.status == PeerStatus.ACTIVE,
                 Server.status == ServerStatus.READY,
+                *( [Peer.device_id == device.id] if device is not None else [] ),
             )
             .options(selectinload(Peer.server))
             .order_by(Peer.id)
@@ -107,6 +113,7 @@ async def build_subscription_data(
                 WdttAccess.status == PeerStatus.ACTIVE,
                 Server.status == ServerStatus.READY,
                 Server.wdtt_enabled.is_(True),
+                *( [WdttAccess.device_id == device.id] if device is not None else [] ),
             )
             .order_by(WdttAccess.id)
         )
@@ -183,6 +190,8 @@ async def build_subscription_data(
         "expiresTimestamp": int(expires_utc.timestamp()) if expires_utc else 0,
         "updatedAt": now.isoformat(),
         "version": 1,
+        "deviceId": device.id if device is not None else None,
+        "deviceLabel": device.label if device is not None else None,
         "servers": servers_json,
         "profiles": profiles_json,
         "uris": uris,

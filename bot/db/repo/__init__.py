@@ -40,15 +40,19 @@ from bot.db.repo.common import (
     user_sub_tier,
 )
 from bot.db.repo.devices import (
+    backfill_device_sub_tokens,
     backfill_devices,
     count_active_devices,
     create_device,
     delete_device,
     get_device,
+    get_device_by_sub_token,
+    get_or_create_device_sub_token,
     list_devices_for_user,
     list_peers_for_device,
     list_wdtt_for_device,
     revoke_device,
+    rotate_device_sub_token,
 )
 from bot.db.repo.peers import (
     strand_peers,
@@ -134,7 +138,11 @@ __all__ = [
     "delete_wdtt_access",
     "find_support_route_by_admin_msg",
     "get_crypto_invoice",
+    "backfill_device_sub_tokens",
     "get_device",
+    "get_device_by_sub_token",
+    "get_or_create_device_sub_token",
+    "rotate_device_sub_token",
     "get_or_create_sub_token",
     "get_or_create_user",
     "get_peer",

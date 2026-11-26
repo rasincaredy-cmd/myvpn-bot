@@ -312,6 +312,8 @@ class Device(Base):
     )
     label: Mapped[str] = mapped_column(String(64))
     status: Mapped[PeerStatus] = mapped_column(String(16), default=PeerStatus.ACTIVE)
+    # Персональный токен подписки конкретного устройства (/sub/<device_sub_token>)
+    sub_token: Mapped[str | None] = mapped_column(String(64), index=True, unique=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

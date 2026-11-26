@@ -7,12 +7,13 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot.db.models import Device, Peer, PeerStatus, WdttAccess
+from bot.db.repo.users import generate_sub_token
 
 
 async def create_device(
     session: AsyncSession, *, user_id: int, label: str
 ) -> Device:
-    device = Device(user_id=user_id, label=label, status=PeerStatus.ACTIVE)
+    device = Device(user_id=user_id, label=label, status=PeerStatus.ACTIVE, sub_token=generate_sub_token())
     session.add(device)
     await session.flush()
     return device
@@ -94,7 +95,7 @@ async def backfill_devices(session: AsyncSession) -> int:
         .where(Peer.status == PeerStatus.ACTIVE)
     )).scalars())
     for p in peers:
-        device = Device(user_id=p.user_id, label=p.label, status=PeerStatus.ACTIVE)
+        device = Device(user_id=p.user_id, label=p.label, status=PeerStatus.ACTIVE, sub_token=generate_sub_token())
         session.add(device)
         await session.flush()
         p.device_id = device.id
@@ -119,3 +120,44 @@ async def list_wdtt_for_device(
             .order_by(WdttAccess.id)
         )).scalars()
     )
+
+
+async def get_device_by_sub_token(session: AsyncSession, token: str) -> Device | None:
+    """Ищет устройство по его персональному токену подписки."""
+    if not token or not token.strip():
+        return None
+    return (
+        await session.execute(select(Device).where(Device.sub_token == token.strip()))
+    ).scalar_one_or_none()
+
+
+async def get_or_create_device_sub_token(session: AsyncSession, device_id: int) -> str:
+    """Возвращает существующий токен подписки устройства или создаёт новый."""
+    device = await session.get(Device, device_id)
+    if device is None:
+        raise ValueError(f"Device {device_id} not found")
+    if device.sub_token:
+        return device.sub_token
+    device.sub_token = generate_sub_token()
+    await session.commit()
+    return device.sub_token
+
+
+async def rotate_device_sub_token(session: AsyncSession, device_id: int) -> str:
+    """Перевыпускает токен подписки устройства (старая ссылка устройства перестаёт работать)."""
+    device = await session.get(Device, device_id)
+    if device is None:
+        raise ValueError(f"Device {device_id} not found")
+    device.sub_token = generate_sub_token()
+    await session.commit()
+    return device.sub_token
+
+
+async def backfill_device_sub_tokens(session: AsyncSession) -> int:
+    """Выдаёт sub_token всем существующим устройствам без токена (идемпотентно)."""
+    devices = list(
+        (await session.execute(select(Device).where(Device.sub_token.is_(None)))).scalars()
+    )
+    for d in devices:
+        d.sub_token = generate_sub_token()
+    return len(devices)

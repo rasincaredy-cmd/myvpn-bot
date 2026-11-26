@@ -122,3 +122,118 @@ async def test_build_subscription_payload(session: AsyncSession) -> None:
     import base64
     decoded = base64.b64decode(body_b64).decode("utf-8")
     assert "wdtt://" in decoded
+
+
+@pytest.mark.asyncio
+async def test_device_sub_token_generation_and_lookup(session: AsyncSession) -> None:
+    user = await repo.get_or_create_user(session, tg_id=999003, username="dev_sub", full_name="Dev Sub")
+    dev = await repo.create_device(session, user_id=user.id, label="Телефон")
+    token = await repo.get_or_create_device_sub_token(session, dev.id)
+    assert token is not None
+    assert len(token) > 20
+
+    assert await repo.get_or_create_device_sub_token(session, dev.id) == token
+
+    found = await repo.get_device_by_sub_token(session, token)
+    assert found is not None
+    assert found.id == dev.id
+
+    new_token = await repo.rotate_device_sub_token(session, dev.id)
+    assert new_token != token
+    assert await repo.get_device_by_sub_token(session, token) is None
+    assert (await repo.get_device_by_sub_token(session, new_token)).id == dev.id
+
+
+@pytest.mark.asyncio
+async def test_build_device_subscription_isolation(session: AsyncSession) -> None:
+    user = await repo.get_or_create_user(session, tg_id=999004, username="dev_iso", full_name="Dev Iso")
+    user.sub_expires_at = datetime.now(timezone.utc) + timedelta(days=30)
+    user.sub_traffic_limit_bytes = 20 * 1024**3
+    user.is_trial = False
+    await session.flush()
+
+    phone = await repo.create_device(session, user_id=user.id, label="Телефон")
+    pc = await repo.create_device(session, user_id=user.id, label="Комп")
+
+    params = AmneziaParams(Jc=3, Jmin=40, Jmax=800, S1=0, S2=0, H1=1, H2=2, H3=3, H4=4)
+    server = Server(
+        name="Сервер Нидерланды",
+        host="48.102.173.96",
+        ssh_port=22,
+        wg_port=585,
+        wg_interface="awg0",
+        wg_subnet="10.8.0.0/24",
+        server_public_key="pubkey_server_1234567890123456789012345678=",
+        server_endpoint="48.102.173.96:585",
+        awg_params_json=params.to_json(),
+        status=ServerStatus.READY,
+        owner_tg_id=0,
+        location="🇳🇱 Нидерланды",
+        wdtt_enabled=True,
+    )
+    session.add(server)
+    await session.flush()
+
+    session.add_all([
+        Peer(
+            server_id=server.id,
+            user_id=user.id,
+            device_id=phone.id,
+            label="Телефон",
+            ip="10.8.0.10",
+            public_key="pubkey_phone=",
+            private_key_enc=encrypt("privkey_phone="),
+            status=PeerStatus.ACTIVE,
+        ),
+        Peer(
+            server_id=server.id,
+            user_id=user.id,
+            device_id=pc.id,
+            label="Комп",
+            ip="10.8.0.11",
+            public_key="pubkey_pc=",
+            private_key_enc=encrypt("privkey_pc="),
+            status=PeerStatus.ACTIVE,
+        ),
+        WdttAccess(
+            server_id=server.id,
+            user_id=user.id,
+            device_id=phone.id,
+            label="Обход Телефон",
+            uri_enc=encrypt("wdtt://127.0.0.1:56000:56001:9000:pass_p:vk.com/call/join/p#Телефон"),
+            password_enc=encrypt("pass_p"),
+            status=PeerStatus.ACTIVE,
+        ),
+        WdttAccess(
+            server_id=server.id,
+            user_id=user.id,
+            device_id=pc.id,
+            label="Обход Комп",
+            uri_enc=encrypt("wdtt://127.0.0.1:56000:56001:9000:pass_pc:vk.com/call/join/c#Комп"),
+            password_enc=encrypt("pass_pc"),
+            status=PeerStatus.ACTIVE,
+        ),
+    ])
+    await session.commit()
+
+    phone_sub = await subscriptions.build_subscription_data(session, user, device=phone)
+    assert phone_sub["is_active"] is True
+    assert phone_sub["deviceId"] == phone.id
+    assert phone_sub["deviceLabel"] == "Телефон"
+    assert phone_sub["subscriptionName"] == "Moschata VPN · Телефон"
+    assert len(phone_sub["servers"]) == 1
+    assert "10.8.0.10" in phone_sub["servers"][0]["config"]
+    assert len(phone_sub["profiles"]) == 1
+    assert "Обход Телефон" in phone_sub["profiles"][0]["name"]
+
+    # Общая подписка без device по-прежнему отдаёт оба устройства (обратная совместимость)
+    full_sub = await subscriptions.build_subscription_data(session, user)
+    assert full_sub["deviceId"] is None
+    assert len(full_sub["servers"]) == 2
+    assert len(full_sub["profiles"]) == 2
+
+    # Отзыв устройства делает его подписку неактивной
+    phone.status = PeerStatus.REVOKED
+    await session.commit()
+    revoked_sub = await subscriptions.build_subscription_data(session, user, device=phone)
+    assert revoked_sub["is_active"] is False

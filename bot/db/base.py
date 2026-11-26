@@ -53,11 +53,14 @@ async def init_db() -> None:
     # ВАЖНО: отозванные wdtt-строки на старте НЕ чистим — с Блока «Ревайв» они
     # ждут продления подписки (retention в планировщике, как у пиров).
     from loguru import logger
-    from bot.db.repo import backfill_devices
+    from bot.db.repo import backfill_device_sub_tokens, backfill_devices
     async with session_scope() as session:
         n = await backfill_devices(session)
+        n_tokens = await backfill_device_sub_tokens(session)
     if n:
         logger.info("Backfill: обёрнуто пиров в устройства: {}", n)
+    if n_tokens:
+        logger.info("Backfill: выдано device sub_token: {}", n_tokens)
 
 
 @asynccontextmanager

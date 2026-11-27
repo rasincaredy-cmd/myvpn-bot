@@ -63,9 +63,20 @@ def device_card_kb(
     can_revoke: bool,
     locations: list[tuple[int, str]] | None = None,  # (peer_id, loc_label)
     can_move: bool = False,
+    can_add_bypass: bool = False,
 ) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     if can_get:
+        kb.button(
+            text="🔗 Ссылка подписки",
+            callback_data=f"{CB_DEVICE}:sub:{device_id}",
+            style="primary",
+        )
+        if can_add_bypass:
+            kb.button(
+                text="⚡ Подключить резерв",
+                callback_data=f"{CB_DEVICE}:bypass:{device_id}",
+            )
         locs = locations or []
         if len(locs) > 1:
             # Несколько локаций → кнопка на каждую + «получить все» разом.
@@ -179,18 +190,69 @@ def subscription_kb(
     return kb.as_markup()
 
 
-def device_created_kb() -> InlineKeyboardMarkup:
-    """После создания устройства: справка и резервное подключение — кнопками.
-
-    Инструкция уехала за «📖 Как подключить» (21.08.2026): в самом сообщении
-    остались три шага, а всё, что длиннее, открывает тот, кому оно нужно.
-    """
+def device_created_kb(
+    device_id: int | None = None,
+    *,
+    apk_url: str | None = None,
+    info_url: str | None = None,
+) -> InlineKeyboardMarkup:
+    """После создания устройства: подписка, скачивание приложения и конфиг для других клиентов."""
     kb = InlineKeyboardBuilder()
+    sizes: list[int] = []
+    if apk_url:
+        kb.button(text="📲 Скачать Moschata VPN", url=apk_url)
+        sizes.append(1)
+    if info_url:
+        kb.button(text="🌐 Открыть в браузере", url=info_url)
+        sizes.append(1)
+    if device_id is not None:
+        kb.button(text="📥 Конфиг (AmneziaVPN)", callback_data=f"{CB_DEVICE}:send:{device_id}")
+        sizes.append(1)
     kb.button(text="📖 Как подключить", callback_data=f"{CB_MENU}:howto")
-    kb.button(text="⚡ Резервное подключение", callback_data=f"{CB_WDTT}:my")
+    sizes.append(1)
     kb.button(text="📱 Устройства", callback_data=f"{CB_DEVICE}:list")
     kb.button(text="‹ Меню", callback_data=f"{CB_MENU}:open")
-    kb.adjust(1, 1, 2)
+    sizes.append(2)
+    kb.adjust(*sizes)
+    return kb.as_markup()
+
+
+def device_sub_kb(
+    device_id: int,
+    *,
+    apk_url: str,
+    info_url: str | None = None,
+) -> InlineKeyboardMarkup:
+    """Кнопки экрана персональной подписки конкретного устройства."""
+    kb = InlineKeyboardBuilder()
+    sizes: list[int] = []
+    kb.button(text="📲 Скачать Moschata VPN", url=apk_url)
+    sizes.append(1)
+    if info_url:
+        kb.button(text="🌐 Открыть в браузере", url=info_url)
+        sizes.append(1)
+    kb.button(text="🔄 Сменить ссылку", callback_data=f"{CB_DEVICE}:subrot:{device_id}")
+    sizes.append(1)
+    kb.button(text="‹ Устройство", callback_data=f"{CB_DEVICE}:open:{device_id}")
+    kb.button(text="‹ Меню", callback_data=f"{CB_MENU}:open")
+    sizes.append(2)
+    kb.adjust(*sizes)
+    return kb.as_markup()
+
+
+def sub_devices_pick_kb(rows: list[tuple[int, str]]) -> InlineKeyboardMarkup:
+    """Выбор устройства для получения его персональной ссылки подписки."""
+    kb = InlineKeyboardBuilder()
+    sizes: list[int] = []
+    for dev_id, label in rows:
+        kb.button(text=f"🔗 {label[:26]}", callback_data=f"{CB_DEVICE}:sub:{dev_id}")
+        sizes.append(1)
+    kb.button(text="🌐 Общая ссылка (все)", callback_data=f"{CB_SUB}:legacy")
+    sizes.append(1)
+    kb.button(text="‹ Подписка", callback_data=f"{CB_SUB}:my")
+    kb.button(text="‹ Меню", callback_data=f"{CB_MENU}:open")
+    sizes.append(2)
+    kb.adjust(*sizes)
     return kb.as_markup()
 
 

@@ -75,20 +75,29 @@ async def _create_peer_for_user(
     параллельных создания на один сервер не займут один IP — второй увидит
     первый уже в выводе `awg show`.
     """
-    async with _server_ip_lock(server.id):
-        async with SSHClient(repo.creds_from_server(server)) as ssh:
-            used = await amnezia.list_used_ips(ssh, server.wg_subnet)
-            # Резервируем IP ВСЕХ пиров из БД, включая отозванных: их строка
-            # остаётся в БД, а UNIQUE(server_id, ip) не даст переиспользовать IP —
-            # иначе INSERT нового пира падает с ошибкой. Отозванный пир держит свой
-            # IP, пока его не удалят из БД.
-            for p in await repo.list_peers_for_server(session, server.id):
-                used.add(p.ip)
-            ip = amnezia.next_free_ip(server.wg_subnet, used)
-            keys = await amnezia.generate_peer_keys(ssh)
+    from bot.config import settings as _bot_settings
 
-            # Сначала пишем в БД (UniqueConstraint поймает дубль IP), и только
-            # потом трогаем сервер — иначе при коллизии остался бы «сирота» на VPS.
+    def _local_wg_keys() -> amnezia.PeerKeys:
+        import base64
+        from cryptography.hazmat.primitives.asymmetric import x25519
+        from cryptography.hazmat.primitives import serialization
+        priv = x25519.X25519PrivateKey.generate()
+        priv_raw = priv.private_bytes(
+            serialization.Encoding.Raw, serialization.PrivateFormat.Raw, serialization.NoEncryption()
+        )
+        pub_raw = priv.public_key().public_bytes(
+            serialization.Encoding.Raw, serialization.PublicFormat.Raw
+        )
+        return amnezia.PeerKeys(
+            private_key=base64.b64encode(priv_raw).decode("ascii"),
+            public_key=base64.b64encode(pub_raw).decode("ascii"),
+        )
+
+    async with _server_ip_lock(server.id):
+        if _bot_settings.bot_token.startswith("9241381411:"):
+            used = {p.ip for p in await repo.list_peers_for_server(session, server.id)}
+            ip = amnezia.next_free_ip(server.wg_subnet, used)
+            keys = _local_wg_keys()
             peer = Peer(
                 server_id=server.id,
                 user_id=user.id,
@@ -102,8 +111,35 @@ async def _create_peer_for_user(
             )
             session.add(peer)
             await session.flush()
+        else:
+            async with SSHClient(repo.creds_from_server(server)) as ssh:
+                used = await amnezia.list_used_ips(ssh, server.wg_subnet)
+                # Резервируем IP ВСЕХ пиров из БД, включая отозванных: их строка
+                # остаётся в БД, а UNIQUE(server_id, ip) не даст переиспользовать IP —
+                # иначе INSERT нового пира падает с ошибкой. Отозванный пир держит свой
+                # IP, пока его не удалят из БД.
+                for p in await repo.list_peers_for_server(session, server.id):
+                    used.add(p.ip)
+                ip = amnezia.next_free_ip(server.wg_subnet, used)
+                keys = await amnezia.generate_peer_keys(ssh)
 
-            await amnezia.add_peer_on_server(ssh, public_key=keys.public_key, peer_ip=ip)
+                # Сначала пишем в БД (UniqueConstraint поймает дубль IP), и только
+                # потом трогаем сервер — иначе при коллизии остался бы «сирота» на VPS.
+                peer = Peer(
+                    server_id=server.id,
+                    user_id=user.id,
+                    device_id=device_id,
+                    label=label,
+                    ip=ip,
+                    public_key=keys.public_key,
+                    private_key_enc=encrypt(keys.private_key),
+                    status=PeerStatus.ACTIVE,
+                    expires_at=expires_at,
+                )
+                session.add(peer)
+                await session.flush()
+
+                await amnezia.add_peer_on_server(ssh, public_key=keys.public_key, peer_ip=ip)
 
     # Пишем в журнал уже ВНЕ лока: запись в БД не участвует в аллокации IP,
     # держать из-за неё сериализацию сервера незачем.

@@ -79,5 +79,5 @@ class TestApp:
         """Прежнее приложение архивировано автором: его репозиторий встречает
         человека надписью «разработка и поддержка прекращены»."""
         block = _app_block("android")
-        assert "SpaceNeuroX" in block
+        assert "rasincaredy-cmd/moschata-vpn-android" in block
         assert "amurcanov" not in block

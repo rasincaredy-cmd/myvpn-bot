@@ -56,8 +56,8 @@ _PLATFORMS = {
     # веткой («legacy original WDTT scheme»), и кадр на проводе тот же —
     # 12-байтный RTP-заголовок и chacha20poly1305 с тем же nonce.
     "android": (
-        "Android", "qWDTT",
-        "https://github.com/SpaceNeuroX/proxy-turn-vk-android/releases",
+        "Android", "Moschata VPN",
+        "https://github.com/rasincaredy-cmd/moschata-vpn-android/releases/latest",
     ),
     "ios": (
         "iOS", "VK Turn Proxy (iOS)",
@@ -629,8 +629,8 @@ async def cb_wdtt_platform(call: CallbackQuery, state: FSMContext, session: Asyn
 
     labels = await repo.server_labels_map(session)
     if transport == "yandex":
-        app_name = "Moschata VPN / OpenFlux" if platform == "android" else "OpenFlux Desktop"
-        app_url = "https://github.com/SpaceNeuroX/proxy-turn-vk-android/releases"
+        app_name = "Moschata VPN" if platform == "android" else "OpenFlux Desktop"
+        app_url = "https://github.com/rasincaredy-cmd/moschata-vpn-android/releases/latest"
         msg_text = (
             f"📄 <b>Готово — резервное подключение создано</b>\n"
             f"<i>{label} · {labels.get(server.id, server.name)}</i>\n\n"

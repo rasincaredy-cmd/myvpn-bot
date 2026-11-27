@@ -49,6 +49,7 @@ from bot.keyboards.inline.devices import (
     config_format_kb,
     device_card_kb,
     device_created_kb,
+    device_sub_kb,
     devices_list_kb,
     howto_kb,
     limit_reached_kb,
@@ -56,6 +57,7 @@ from bot.keyboards.inline.devices import (
     move_pick_config_kb,
     move_pick_location_kb,
     move_pick_server_kb,
+    sub_devices_pick_kb,
     subscription_kb,
 )
 from bot.keyboards.inline.install import (
@@ -169,6 +171,7 @@ __all__ = [
     "deposit_methods_for_kb",
     "device_card_kb",
     "device_created_kb",
+    "device_sub_kb",
     "devices_list_kb",
     "howto_kb",
     "limit_reached_kb",
@@ -202,6 +205,7 @@ __all__ = [
     "star_amounts_kb",
     "star_invoice_kb",
     "stats_nav",
+    "sub_devices_pick_kb",
     "subscription_kb",
     "support_dialog_kb",
     "support_intro_kb",

@@ -238,9 +238,26 @@ async def test_build_device_subscription_isolation(session: AsyncSession) -> Non
     revoked_sub = await subscriptions.build_subscription_data(session, user, device=phone)
     assert revoked_sub["is_active"] is False
 @pytest.mark.asyncio
-async def test_auto_issue_bypass_and_device_sub_isolation(session: AsyncSession) -> None:
+async def test_auto_issue_bypass_and_device_sub_isolation(session: AsyncSession, monkeypatch) -> None:
     from bot.handlers.devices import _auto_issue_bypass_for_device, _sub_base_url
     from bot.keyboards.inline import device_card_kb, device_sub_kb, sub_devices_pick_kb
+    from bot.services import bypass_issue
+
+    async def _fake_issue(sess, usr, *, server, device, platform="android", transport="vk", vk_hashes=None, yandex_doc=False):
+        acc = WdttAccess(
+            server_id=server.id,
+            user_id=usr.id,
+            device_id=device.id,
+            label=device.label,
+            uri_enc=encrypt(f"wdtt://{server.host}:56000:56001:9000:fake_pw:vk_hash#{device.label}"),
+            password_enc=encrypt("fake_pw"),
+            status=PeerStatus.ACTIVE,
+        )
+        sess.add(acc)
+        await sess.flush()
+        return acc, ""
+
+    monkeypatch.setattr(bypass_issue, "issue", _fake_issue)
 
     user = await repo.get_or_create_user(session, tg_id=999005, username="auto_bp", full_name="Auto BP")
     user.sub_expires_at = datetime.now(timezone.utc) + timedelta(days=30)

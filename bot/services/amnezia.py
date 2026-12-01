@@ -84,7 +84,7 @@ class AmneziaParams:
         return "\n".join(lines) + "\n"
 
 
-def generate_amnezia_params(*, awg2: bool = True) -> AmneziaParams:
+def generate_amnezia_params(*, awg2: bool = False) -> AmneziaParams:
     Jmin = secrets.randbelow(31) + 40           # 40..70
     Jmax = Jmin + secrets.randbelow(91) + 40    # Jmin+40..Jmin+130
 

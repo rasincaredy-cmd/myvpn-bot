@@ -626,11 +626,13 @@ async def cb_wdtt_platform(call: CallbackQuery, state: FSMContext, session: Asyn
         return
     label = access.label
     await session.commit()
+    from bot.services import s3_mirror
+    await s3_mirror.sync_user_subscriptions(session, user.id)
 
     labels = await repo.server_labels_map(session)
     if transport == "yandex":
         app_name = "Moschata VPN" if platform == "android" else "OpenFlux Desktop"
-        app_url = "https://github.com/rasincaredy-cmd/moschata-vpn-android/releases/latest"
+        app_url = s3_mirror.get_android_app_url() if platform == "android" else "https://github.com/rasincaredy-cmd/moschata-vpn-android/releases/latest"
         msg_text = (
             f"📄 <b>Готово — резервное подключение создано</b>\n"
             f"<i>{label} · {labels.get(server.id, server.name)}</i>\n\n"

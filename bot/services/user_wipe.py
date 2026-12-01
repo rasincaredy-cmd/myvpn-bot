@@ -137,6 +137,9 @@ async def wipe_user(session: AsyncSession, user: User) -> WipeResult:
         pre_revoked_peers, pre_revoked_wdtt,
     )
 
+    user_devices = await repo.list_devices_for_user(session, user.id, active_only=False)
+    s3_tokens = [tok for tok in (user.sub_token, *(d.sub_token for d in user_devices)) if tok]
+
     # 2. «Бумага»: журнал баланса, инвойсы (открытые гаснут вместе со строками —
     #    поллинг их больше не увидит), сапорт-маршруты; отвязка рефералов.
     res.purged = await repo.purge_user_records(session, user.id)
@@ -148,6 +151,9 @@ async def wipe_user(session: AsyncSession, user: User) -> WipeResult:
     user_id, tg_id = user.id, user.tg_id
     session.expunge(user)
     await session.execute(delete(User).where(User.id == user_id))
+    from bot.services import s3_mirror
+    for tok in s3_tokens:
+        await s3_mirror.delete_subscription_token(tok)
     logger.info(
         "User {} (tg {}) wiped: {} revoked, {} configs deleted, purged {}",
         user_id, tg_id, res.revoked_items, res.deleted_configs, res.purged,

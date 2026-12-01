@@ -375,6 +375,8 @@ async def step_sub_extend(message: Message, state: FSMContext, session: AsyncSes
             except Exception:
                 pass
 
+    from bot.services import s3_mirror
+    await s3_mirror.sync_user_subscriptions(session, user.id)
     await message.answer(
         msg, reply_markup=admin_sub_kb(user.id, data["page"], is_trial=user.is_trial)
     )

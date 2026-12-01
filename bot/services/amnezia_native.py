@@ -20,8 +20,11 @@ import zlib
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 
-# Параметры обфускации AmneziaWG — дублируются на всех уровнях нативного формата.
-_AWG_KEYS = ("Jc", "Jmin", "Jmax", "S1", "S2", "H1", "H2", "H3", "H4")
+# Параметры обфускации AmneziaWG 1.0/2.0 — дублируются на всех уровнях нативного формата.
+_AWG_KEYS = (
+    "Jc", "Jmin", "Jmax", "S1", "S2", "S3", "S4",
+    "H1", "H2", "H3", "H4", "I1", "I2", "I3", "I4", "I5",
+)
 
 
 def _qcompress(data: bytes, level: int = 8) -> bytes:

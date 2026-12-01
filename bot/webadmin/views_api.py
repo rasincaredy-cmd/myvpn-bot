@@ -554,11 +554,19 @@ async def api_user_action(request: web.Request) -> web.Response:
         if action == "toggle_block":
             user.is_blocked = not user.is_blocked
             await session.commit()
+            from bot.services import s3_mirror
+            await s3_mirror.sync_user_subscriptions(session, user.id)
             return web.json_response({"ok": True, "is_blocked": user.is_blocked})
 
         if action == "rotate_sub_token":
+            old_token = user.sub_token
             new_token = await repo.rotate_sub_token(session, user.id)
-            return web.json_response({"ok": True, "sub_token": new_token, "sub_url": f"/sub/{new_token}"})
+            await session.commit()
+            from bot.services import s3_mirror
+            await s3_mirror.delete_subscription_token(old_token)
+            await s3_mirror.sync_subscription_target(session, user, device=None, token=new_token)
+            sub_url, _info, _lan, _pub = s3_mirror.build_sub_urls(new_token)
+            return web.json_response({"ok": True, "sub_token": new_token, "sub_url": sub_url})
 
         if action == "adjust_balance":
             amount_rub = float(body.get("amount_rub", 0))

@@ -24,7 +24,7 @@ ProgressCb = Callable[[str], Awaitable[None]]
 
 @dataclass(slots=True)
 class AmneziaParams:
-    """Параметры обфускации AmneziaWG. Без них AWG == обычный WireGuard."""
+    """Параметры обфускации AmneziaWG 1.0/2.0. Без них AWG == обычный WireGuard."""
 
     Jc: int
     Jmin: int
@@ -35,31 +35,58 @@ class AmneziaParams:
     H2: int
     H3: int
     H4: int
+    S3: int = 0
+    S4: int = 0
+    I1: str = ""
+    I2: str = ""
+    I3: str = ""
+    I4: str = ""
+    I5: str = ""
 
     def to_json(self) -> str:
-        return json.dumps(asdict(self))
+        data = asdict(self)
+        # Сохраняем обратную совместимость компактного JSON для незаданных AWG 2.0 полей
+        for opt_int in ("S3", "S4"):
+            if not data.get(opt_int):
+                data.pop(opt_int, None)
+        for opt_str in ("I1", "I2", "I3", "I4", "I5"):
+            if not data.get(opt_str):
+                data.pop(opt_str, None)
+        return json.dumps(data)
 
     @classmethod
     def from_json(cls, raw: str) -> "AmneziaParams":
-        return cls(**json.loads(raw))
+        parsed = json.loads(raw)
+        allowed = cls.__dataclass_fields__
+        return cls(**{k: v for k, v in parsed.items() if k in allowed})
 
     def to_interface_block(self) -> str:
-        return (
-            f"Jc = {self.Jc}\n"
-            f"Jmin = {self.Jmin}\n"
-            f"Jmax = {self.Jmax}\n"
-            f"S1 = {self.S1}\n"
-            f"S2 = {self.S2}\n"
-            f"H1 = {self.H1}\n"
-            f"H2 = {self.H2}\n"
-            f"H3 = {self.H3}\n"
-            f"H4 = {self.H4}\n"
-        )
+        lines = [
+            f"Jc = {self.Jc}",
+            f"Jmin = {self.Jmin}",
+            f"Jmax = {self.Jmax}",
+            f"S1 = {self.S1}",
+            f"S2 = {self.S2}",
+        ]
+        if self.S3:
+            lines.append(f"S3 = {self.S3}")
+        if self.S4:
+            lines.append(f"S4 = {self.S4}")
+        lines.extend([
+            f"H1 = {self.H1}",
+            f"H2 = {self.H2}",
+            f"H3 = {self.H3}",
+            f"H4 = {self.H4}",
+        ])
+        for idx, tag in enumerate((self.I1, self.I2, self.I3, self.I4, self.I5), start=1):
+            if tag:
+                lines.append(f"I{idx} = {tag}")
+        return "\n".join(lines) + "\n"
 
 
-def generate_amnezia_params() -> AmneziaParams:
+def generate_amnezia_params(*, awg2: bool = True) -> AmneziaParams:
     Jmin = secrets.randbelow(31) + 40           # 40..70
-    Jmax = Jmin + secrets.randbelow(91) + 10    # Jmin+10..Jmin+100
+    Jmax = Jmin + secrets.randbelow(91) + 40    # Jmin+40..Jmin+130
 
     def _h() -> int:
         while True:
@@ -72,13 +99,35 @@ def generate_amnezia_params() -> AmneziaParams:
         h.add(_h())
     H1, H2, H3, H4 = list(h)
 
+    s1 = secrets.randbelow(120) + 20            # 20..139
+    while True:
+        s2 = secrets.randbelow(120) + 20
+        # Избегаем коллизии размеров Init (148+S1) и Response (92+S2)
+        if 148 + s1 != 92 + s2:
+            break
+
+    s3 = 0
+    s4 = 0
+    i1 = ""
+    if awg2:
+        while True:
+            s3 = secrets.randbelow(40) + 12     # 12..51
+            if 64 + s3 not in (148 + s1, 92 + s2):
+                break
+        s4 = secrets.randbelow(13) + 8          # 8..20 — компактно для сохранения MTU
+        # Стартовая QUIC Initial-подобная сигнатура перед рукопожатием
+        i1 = "<b 0xc00000000108><r 128>"
+
     return AmneziaParams(
-        Jc=secrets.randbelow(8) + 3,            # 3..10
+        Jc=secrets.randbelow(6) + 4,            # 4..9
         Jmin=Jmin,
         Jmax=Jmax,
-        S1=secrets.randbelow(136) + 15,         # 15..150
-        S2=secrets.randbelow(136) + 15,
+        S1=s1,
+        S2=s2,
+        S3=s3,
+        S4=s4,
         H1=H1, H2=H2, H3=H3, H4=H4,
+        I1=i1,
     )
 
 

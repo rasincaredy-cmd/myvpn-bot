@@ -773,12 +773,23 @@ async def run() -> None:
     else:
         logger.warning("Backup DISABLED (BACKUP_PASSWORD not set) — балансы и пиры БЕЗ ЗАЩИТЫ")
 
+    tick_num = 0
     while True:
         await asyncio.sleep(300)
+        tick_num += 1
         try:
             await _run_checks()
         except Exception:
             logger.exception("Scheduler _run_checks crashed")
+
+        if settings.s3_enabled and tick_num % 6 == 0:
+            try:
+                from bot.services import s3_mirror
+
+                async with session_scope() as s3_session:
+                    await s3_mirror.sync_all_subscriptions(s3_session)
+            except Exception:
+                logger.exception("Scheduler S3 periodic sync failed")
 
         # ── 4. Ночной бэкап ──────────────────────────────────────────────────
         # Раз в день в backup_hour_utc отправляем админам зашифрованный tar

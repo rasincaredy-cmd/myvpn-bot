@@ -190,6 +190,9 @@ async def revoke_devices_for_user(
             ),
         )
         logger.info("Revoked standalone wdtt {} (user {})", acc.id, user_id)
+    if cleared is None:
+        from bot.services import s3_mirror
+        await s3_mirror.sync_user_subscriptions(session, user_id)
     return True
 
 
@@ -347,4 +350,7 @@ async def revive_devices_for_user(session: AsyncSession, user: User) -> ReviveRe
             res.devices_restored += 1
             logger.info("Revived device {} (user {})", device.id, user.id)
 
+    if res.touched:
+        from bot.services import s3_mirror
+        await s3_mirror.sync_user_subscriptions(session, user.id)
     return res

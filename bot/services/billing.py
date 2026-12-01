@@ -342,6 +342,9 @@ async def _extend(
     )
     await session.refresh(user)
     rv = await revive_svc.revive_devices_for_user(session, user)
+    if not rv.touched:
+        from bot.services import s3_mirror
+        await s3_mirror.sync_user_subscriptions(session, user.id)
     return new_expiry, rv
 
 

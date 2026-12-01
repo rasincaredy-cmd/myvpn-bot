@@ -32,7 +32,7 @@ from bot.keyboards.inline import (
     sub_devices_pick_kb,
     subscription_kb,
 )
-from bot.services import amnezia, relocate
+from bot.services import amnezia, relocate, s3_mirror
 from bot.services.ssh import SSHError
 from bot.states.install import DeviceStates
 from bot.texts import t, ui
@@ -66,12 +66,11 @@ def _sub_line(user) -> str:
     return f"до {fmt_msk(user.sub_expires_at)} (МСК)"
 
 
-ANDROID_APP_URL = "https://github.com/rasincaredy-cmd/moschata-vpn-android/releases/latest"
-
-
 def _sub_base_url() -> str:
     from bot.config import settings
 
+    if settings.s3_enabled:
+        return settings.s3_base_url
     base = settings.miniapp_url.rstrip("/") if settings.miniapp_url else "http://localhost:8080"
     if base.endswith("/app"):
         base = base[:-4]
@@ -80,18 +79,8 @@ def _sub_base_url() -> str:
     return base
 
 
-def _build_sub_urls(token: str) -> tuple[str, str | None, bool]:
-    from bot.config import settings
-    from bot.utils.validators import get_lan_ip, is_valid_button_url
-
-    base = _sub_base_url()
-    sub_url = f"{base}/sub/{token}"
-    is_public = is_valid_button_url(sub_url)
-    lan_sub_url: str | None = None
-    if not is_public:
-        port = settings.webhook_port or 8080
-        lan_sub_url = f"http://{get_lan_ip()}:{port}/sub/{token}"
-    return sub_url, lan_sub_url, is_public
+def _build_sub_urls(token: str) -> tuple[str, str | None, str | None, bool]:
+    return s3_mirror.build_sub_urls(token)
 
 
 def _guess_platform(label: str) -> str:
@@ -354,11 +343,12 @@ async def step_device_label(message: Message, state: FSMContext, session: AsyncS
         await status_msg.edit_text(t.error_generic, reply_markup=back_to_menu())
         return
 
+    await s3_mirror.sync_user_subscriptions(session, user.id)
     import contextlib
     with contextlib.suppress(Exception):
         await status_msg.delete()
 
-    sub_url, lan_sub_url, is_public = _build_sub_urls(dev_token)
+    sub_url, info_url, lan_sub_url, is_public = _build_sub_urls(dev_token)
     bypass_note = (
         "⚡ Резервное подключение уже добавлено внутрь ссылки."
         if bypass_added
@@ -373,7 +363,7 @@ async def step_device_label(message: Message, state: FSMContext, session: AsyncS
         msg_lines.append(f"<code>{lan_sub_url}</code>")
     msg_lines.extend([
         "",
-        "1️⃣ Поставь <b>Moschata VPN</b> (Android) и вставь эту ссылку: «Профили» → «+» → «Из ссылки».",
+        "1️⃣ Поставь <b>Moschata VPN</b> (Android) и вставь эту ссылку: «Серверы и подписки» → «+» → «Из ссылки».",
         f"2️⃣ {bypass_note}",
         "3️⃣ Если пользуешься <b>AmneziaVPN</b> (iOS, ПК, роутер) — жми «📥 Конфиг (AmneziaVPN)» ниже.",
     ])
@@ -381,8 +371,8 @@ async def step_device_label(message: Message, state: FSMContext, session: AsyncS
         "\n".join(msg_lines),
         reply_markup=device_created_kb(
             device.id,
-            apk_url=ANDROID_APP_URL,
-            info_url=f"{sub_url}/info" if is_public else None,
+            apk_url=s3_mirror.get_android_app_url(),
+            info_url=info_url,
         ),
     )
 
@@ -548,6 +538,7 @@ async def step_device_rename(message: Message, state: FSMContext, session: Async
     for a in await repo.list_wdtt_for_device(session, device.id):
         a.label = label
     await session.commit()
+    await s3_mirror.sync_user_subscriptions(session, user.id)
     logger.info("User {} renamed device {}: {} -> {}", user.id, device.id, old, label)
     from aiogram.utils.keyboard import InlineKeyboardBuilder as IKB
     kb = IKB()
@@ -579,12 +570,15 @@ async def cb_dev_revoke(call: CallbackQuery, session: AsyncSession) -> None:
     # сбое ниже (например, Telegram не принял edit_text) устройство осталось бы
     # снесённым, а следа в истории юзера не осталось. Врезки здесь больше нет —
     # она бы задвоила событие.
+    old_dev_token = device.sub_token
     await teardown.delete_device(
         session, device,
         actor_tg_id=user.tg_id,
         details=f"Устройство «{label}» удалено юзером",
     )
     await session.commit()
+    await s3_mirror.delete_subscription_token(old_dev_token)
+    await s3_mirror.sync_user_subscriptions(session, user.id)
     # Удаление необратимо (ревайв невозможен) — фиксируем в лог, кто и что снёс.
     logger.info("User {} deleted device {} ({})", user.id, device_id, label)
     # Возврат в список устройств, а не в меню (Блок «Мелочи 2»).
@@ -724,13 +718,14 @@ async def cb_dev_sub(call: CallbackQuery, session: AsyncSession) -> None:
         return
     token = await repo.get_or_create_device_sub_token(session, device.id)
     await session.commit()
-    sub_url, lan_sub_url, is_public = _build_sub_urls(token)
+    await s3_mirror.sync_device_subscription(session, device.id)
+    sub_url, info_url, lan_sub_url, is_public = _build_sub_urls(token)
     await call.message.edit_text(
         _format_device_sub_text(device.label, sub_url, lan_sub_url, is_public),
         reply_markup=device_sub_kb(
             device.id,
-            apk_url=ANDROID_APP_URL,
-            info_url=f"{sub_url}/info" if is_public else None,
+            apk_url=s3_mirror.get_android_app_url(),
+            info_url=info_url,
         ),
     )
     await call.answer()
@@ -745,15 +740,18 @@ async def cb_dev_sub_rotate(call: CallbackQuery, session: AsyncSession) -> None:
     if device is None or user is None or device.user_id != user.id:
         await call.answer("Не найдено", show_alert=True)
         return
+    old_token = device.sub_token
     new_token = await repo.rotate_device_sub_token(session, device.id)
     await session.commit()
-    sub_url, lan_sub_url, is_public = _build_sub_urls(new_token)
+    await s3_mirror.delete_subscription_token(old_token)
+    await s3_mirror.sync_device_subscription(session, device.id)
+    sub_url, info_url, lan_sub_url, is_public = _build_sub_urls(new_token)
     await call.message.edit_text(
         _format_device_sub_text(device.label, sub_url, lan_sub_url, is_public, rotated=True),
         reply_markup=device_sub_kb(
             device.id,
-            apk_url=ANDROID_APP_URL,
-            info_url=f"{sub_url}/info" if is_public else None,
+            apk_url=s3_mirror.get_android_app_url(),
+            info_url=info_url,
         ),
     )
     await call.answer("✅ Ссылка устройства обновлена! Прежняя больше не действует.", show_alert=True)
@@ -793,14 +791,15 @@ async def cb_dev_bypass(call: CallbackQuery, session: AsyncSession) -> None:
     await session.commit()
     token = await repo.get_or_create_device_sub_token(session, device.id)
     await session.commit()
-    sub_url, lan_sub_url, is_public = _build_sub_urls(token)
+    await s3_mirror.sync_user_subscriptions(session, user.id)
+    sub_url, info_url, lan_sub_url, is_public = _build_sub_urls(token)
     await call.message.edit_text(
         f"✅ <b>Резервное подключение добавлено к «{ui.safe(device.label)}»</b>\n\n"
         + _format_device_sub_text(device.label, sub_url, lan_sub_url, is_public),
         reply_markup=device_sub_kb(
             device.id,
-            apk_url=ANDROID_APP_URL,
-            info_url=f"{sub_url}/info" if is_public else None,
+            apk_url=s3_mirror.get_android_app_url(),
+            info_url=info_url,
         ),
     )
 
@@ -812,13 +811,17 @@ async def _send_legacy_account_sub(call: CallbackQuery, session: AsyncSession, *
         username=call.from_user.username,
         full_name=call.from_user.full_name,
     )
+    old_token = user.sub_token if rotated else None
     token = (
         await repo.rotate_sub_token(session, user.id)
         if rotated
         else await repo.get_or_create_sub_token(session, user.id)
     )
     await session.commit()
-    sub_url, lan_sub_url, is_public = _build_sub_urls(token)
+    if rotated and old_token:
+        await s3_mirror.delete_subscription_token(old_token)
+    await s3_mirror.sync_subscription_target(session, user, device=None, token=token)
+    sub_url, info_url, lan_sub_url, is_public = _build_sub_urls(token)
     from aiogram.utils.keyboard import InlineKeyboardBuilder
 
     head = (
@@ -837,8 +840,8 @@ async def _send_legacy_account_sub(call: CallbackQuery, session: AsyncSession, *
 
     kb = InlineKeyboardBuilder()
     sizes: list[int] = []
-    if is_public:
-        kb.button(text="🌐 Открыть в браузере", url=f"{sub_url}/info")
+    if is_public and info_url:
+        kb.button(text="🌐 Открыть в браузере", url=info_url)
         sizes.append(1)
     kb.button(text="🔄 Сменить общую ссылку", callback_data=f"{CB_SUB}:rotate")
     sizes.append(1)
@@ -886,13 +889,14 @@ async def cb_sub_link(call: CallbackQuery, session: AsyncSession) -> None:
         dev = active_devs[0]
         token = await repo.get_or_create_device_sub_token(session, dev.id)
         await session.commit()
-        sub_url, lan_sub_url, is_public = _build_sub_urls(token)
+        await s3_mirror.sync_device_subscription(session, dev.id)
+        sub_url, info_url, lan_sub_url, is_public = _build_sub_urls(token)
         await call.message.edit_text(
             _format_device_sub_text(dev.label, sub_url, lan_sub_url, is_public),
             reply_markup=device_sub_kb(
                 dev.id,
-                apk_url=ANDROID_APP_URL,
-                info_url=f"{sub_url}/info" if is_public else None,
+                apk_url=s3_mirror.get_android_app_url(),
+                info_url=info_url,
             ),
         )
         await call.answer()

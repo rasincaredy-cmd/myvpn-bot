@@ -326,3 +326,70 @@ async def test_subscription_info_page_with_prefix_and_device(session: AsyncSessi
     assert "Moschata VPN · Pixel 9" in body
     assert f"https://48.102.173.96/test/sub/{dev.sub_token}" in body
     assert "https://github.com/rasincaredy-cmd/moschata-vpn-android/releases/latest" in body
+
+
+def test_amnezia_awg2_params_and_native_link() -> None:
+    from bot.services import amnezia_native
+
+    params = AmneziaParams(
+        Jc=6, Jmin=50, Jmax=120, S1=40, S2=65,
+        H1=11111, H2=22222, H3=33333, H4=44444,
+        S3=24, S4=12, I1="<b 0xc00000000108><r 128>",
+    )
+    restored = AmneziaParams.from_json(params.to_json())
+    assert restored.S3 == 24
+    assert restored.S4 == 12
+    assert restored.I1 == "<b 0xc00000000108><r 128>"
+
+    block = restored.to_interface_block()
+    assert "S3 = 24\n" in block
+    assert "S4 = 12\n" in block
+    assert "I1 = <b 0xc00000000108><r 128>\n" in block
+
+    conf = (
+        "[Interface]\n"
+        "PrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n"
+        "Address = 10.8.0.2/32\n"
+        "DNS = 1.1.1.1, 1.0.0.1\n"
+        f"{block}\n"
+        "[Peer]\n"
+        "PublicKey = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=\n"
+        "AllowedIPs = 0.0.0.0/0, ::/0\n"
+        "Endpoint = 144.31.203.169:443\n"
+        "PersistentKeepalive = 25\n"
+    )
+    link = amnezia_native.build_vpn_link(conf=conf, name="NL AWG2", port=443)
+    decoded = amnezia_native.decode_vpn_link(link)
+    awg = decoded["containers"][0]["awg"]
+    assert awg["port"] == "443"
+    assert awg["S3"] == "24"
+    assert awg["I1"] == "<b 0xc00000000108><r 128>"
+
+
+def test_s3_mirror_urls_and_sigv4(monkeypatch) -> None:
+    from bot.config import settings
+    from bot.services import s3_mirror
+
+    monkeypatch.setattr(settings, "s3_bucket", "moschata")
+    monkeypatch.setattr(settings, "s3_access_key", "YCAJ_TEST")
+    monkeypatch.setattr(settings, "s3_secret_key", "YCPf_SECRET")
+    monkeypatch.setattr(settings, "s3_public_base_url", "")
+    monkeypatch.setattr(settings, "android_app_url", "")
+
+    assert settings.s3_enabled is True
+    sub_url, info_url, lan_url, is_public = s3_mirror.build_sub_urls("tok123")
+    assert sub_url == "https://storage.yandexcloud.net/moschata/sub/tok123.json"
+    assert info_url == "https://storage.yandexcloud.net/moschata/sub/tok123.html"
+    assert lan_url is None
+    assert is_public is True
+    assert s3_mirror.get_android_app_url() == "https://storage.yandexcloud.net/moschata/app/index.html"
+
+    url, headers = s3_mirror.build_sigv4_headers(
+        method="PUT",
+        object_key="sub/tok123.json",
+        payload=b'{"ok":true}',
+        content_type="application/json",
+    )
+    assert url == "https://storage.yandexcloud.net/moschata/sub/tok123.json"
+    assert headers["Authorization"].startswith("AWS4-HMAC-SHA256 Credential=YCAJ_TEST/")
+    assert "x-amz-date" in headers

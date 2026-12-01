@@ -120,9 +120,11 @@ def update_database(new_ip: str, server_id: int = 1):
     
     con = sqlite3.connect(DB_PATH, timeout=30.0)
     cur = con.cursor()
+    row = cur.execute("SELECT wg_port FROM servers WHERE id = ?", (server_id,)).fetchone()
+    wg_port = int(row[0]) if row and row[0] else 443
     cur.execute(
         "UPDATE servers SET host = ?, server_endpoint = ? WHERE id = ?",
-        (new_ip, f"{new_ip}:585", server_id)
+        (new_ip, f"{new_ip}:{wg_port}", server_id)
     )
     con.commit()
     updated = cur.execute("SELECT id, name, host, server_endpoint FROM servers WHERE id = ?", (server_id,)).fetchone()
@@ -282,6 +284,19 @@ def main():
     update_configs(new_ip, old_ip)
     restart_services()
     run_verifications()
+
+    try:
+        subprocess.run(
+            ["/opt/myvpn-bot/.venv/bin/python", "-c",
+             "import asyncio; from bot.db.base import session_scope; from bot.services import s3_mirror; "
+             "async def main():\n  async with session_scope() as s: print('S3 sync:', await s3_mirror.sync_all_subscriptions(s))\n"
+             "asyncio.run(main())"],
+            cwd="/opt/myvpn-bot",
+            check=False,
+            timeout=60,
+        )
+    except Exception as e:
+        log(f"Предупреждение: S3-синхронизация не удалась: {e}")
 
     if args.notify:
         asyncio.run(send_broadcast(args.server_id))

@@ -29,7 +29,18 @@ class Settings(BaseSettings):
     ssh_connect_timeout: int = 20
     ssh_command_timeout: int = 900
 
-    default_amnezia_port: int = 585
+    default_amnezia_port: int = 443
+
+    # ── Yandex Object Storage / S3-зеркало подписок и APK (доступно в БС) ───
+    # Позволяет отдавать подписки (/sub/<token>.json/.html) и APK независимо от
+    # IP зарубежного VPS — переживает любые блокировки IP и работает при Белом Списке.
+    s3_endpoint: str = "https://storage.yandexcloud.net"
+    s3_bucket: str = ""
+    s3_region: str = "ru-central1"
+    s3_access_key: str = ""
+    s3_secret_key: str = ""
+    s3_public_base_url: str = ""
+    android_app_url: str = ""
 
     # Обход белых списков (wdtt). Общий на весь сервис список ссылок на звонки VK
     # через запятую (без пробелов и без https). Одна и более: больше хешей — выше
@@ -140,6 +151,16 @@ class Settings(BaseSettings):
         if isinstance(v, str):
             return [int(x.strip()) for x in v.split(",") if x.strip()]
         return v
+
+    @property
+    def s3_enabled(self) -> bool:
+        return bool(self.s3_bucket.strip() and self.s3_access_key.strip() and self.s3_secret_key.strip())
+
+    @property
+    def s3_base_url(self) -> str:
+        if self.s3_public_base_url.strip():
+            return self.s3_public_base_url.strip().rstrip("/")
+        return f"{self.s3_endpoint.rstrip('/')}/{self.s3_bucket.strip()}"
 
     @property
     def data_dir(self) -> Path:

@@ -237,3 +237,92 @@ async def test_build_device_subscription_isolation(session: AsyncSession) -> Non
     await session.commit()
     revoked_sub = await subscriptions.build_subscription_data(session, user, device=phone)
     assert revoked_sub["is_active"] is False
+@pytest.mark.asyncio
+async def test_auto_issue_bypass_and_device_sub_isolation(session: AsyncSession) -> None:
+    from bot.handlers.devices import _auto_issue_bypass_for_device, _sub_base_url
+    from bot.keyboards.inline import device_card_kb, device_sub_kb, sub_devices_pick_kb
+
+    user = await repo.get_or_create_user(session, tg_id=999005, username="auto_bp", full_name="Auto BP")
+    user.sub_expires_at = datetime.now(timezone.utc) + timedelta(days=30)
+    user.sub_max_devices = 2
+    user.sub_max_bypass = 1
+    await session.flush()
+
+    server = Server(
+        name="Сервер NL",
+        host="48.102.173.96",
+        ssh_port=22,
+        wg_port=585,
+        wg_interface="awg0",
+        wg_subnet="10.8.0.0/24",
+        server_public_key="pubkey_server_1234567890123456789012345678=",
+        server_endpoint="48.102.173.96:585",
+        awg_params_json=AmneziaParams(Jc=3, Jmin=40, Jmax=800, S1=0, S2=0, H1=1, H2=2, H3=3, H4=4).to_json(),
+        status=ServerStatus.READY,
+        owner_tg_id=0,
+        location="🇳🇱 Нидерланды",
+        wdtt_enabled=True,
+    )
+    session.add(server)
+    await session.flush()
+
+    phone = await repo.create_device(session, user_id=user.id, label="Телефон")
+    pc = await repo.create_device(session, user_id=user.id, label="Комп")
+    await session.flush()
+
+    # Первое устройство получает резервное подключение автоматически
+    assert await _auto_issue_bypass_for_device(session, user, phone, [server]) is True
+    # Повторный вызов для того же устройства не дублирует
+    assert await _auto_issue_bypass_for_device(session, user, phone, [server]) is False
+    # Второе устройство при лимите 1 не ломается, а просто возвращает False
+    assert await _auto_issue_bypass_for_device(session, user, pc, [server]) is False
+
+    # Проверяем ротацию токена одного устройства — у второго токен остаётся прежним
+    tok_phone = await repo.get_or_create_device_sub_token(session, phone.id)
+    tok_pc = await repo.get_or_create_device_sub_token(session, pc.id)
+    new_tok_phone = await repo.rotate_device_sub_token(session, phone.id)
+    assert new_tok_phone != tok_phone
+    assert await repo.get_or_create_device_sub_token(session, pc.id) == tok_pc
+
+    # Проверяем, что в карточке устройства есть и подписка, и классический конфиг
+    card = device_card_kb(phone.id, can_get=True, can_revoke=True, locations=[(1, "🇳🇱")], can_add_bypass=True)
+    card_texts = [b.text for row in card.inline_keyboard for b in row]
+    assert "🔗 Ссылка подписки" in card_texts
+    assert "📥 Получить конфиг" in card_texts
+    assert "⚡ Подключить резерв" in card_texts
+
+    sub_kb = device_sub_kb(phone.id, apk_url="https://example.com/apk", info_url="https://example.com/info")
+    pick_kb = sub_devices_pick_kb([(phone.id, phone.label), (pc.id, pc.label)])
+    assert any("🔄 Сменить ссылку" == b.text for row in sub_kb.inline_keyboard for b in row)
+    assert any("🌐 Общая ссылка (все)" == b.text for row in pick_kb.inline_keyboard for b in row)
+    assert isinstance(_sub_base_url(), str)
+@pytest.mark.asyncio
+async def test_subscription_info_page_with_prefix_and_device(session: AsyncSession, monkeypatch) -> None:
+    from aiohttp.test_utils import make_mocked_request
+    from contextlib import asynccontextmanager
+    from bot.services import subscriptions_http
+
+    user = await repo.get_or_create_user(session, tg_id=999006, username="sub_web", full_name="Sub Web")
+    user.sub_expires_at = datetime.now(timezone.utc) + timedelta(days=30)
+    await session.flush()
+    dev = await repo.create_device(session, user_id=user.id, label="Pixel 9")
+    await session.commit()
+
+    @asynccontextmanager
+    async def _fake_scope():
+        yield session
+
+    monkeypatch.setattr(subscriptions_http, "session_scope", _fake_scope)
+
+    req = make_mocked_request(
+        "GET",
+        f"/sub/{dev.sub_token}/info",
+        match_info={"token": dev.sub_token},
+        headers={"Host": "48.102.173.96", "X-Forwarded-Proto": "https", "X-Forwarded-Prefix": "/test"},
+    )
+    resp = await subscriptions_http.handle_subscription_info_page(req)
+    assert resp.status == 200
+    body = resp.text
+    assert "Moschata VPN · Pixel 9" in body
+    assert f"https://48.102.173.96/test/sub/{dev.sub_token}" in body
+    assert "https://github.com/rasincaredy-cmd/moschata-vpn-android/releases/latest" in body

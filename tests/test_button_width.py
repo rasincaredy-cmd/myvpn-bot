@@ -67,7 +67,13 @@ def _keyboards() -> dict:
             [(1, "✅", "Телефон", "🇳🇱 Нидерланды")], can_create=True
         ),
         "формат конфига": k.config_format_kb(1),
-        "устройство создано": k.device_created_kb(),
+        "устройство создано": k.device_created_kb(
+            1, apk_url="https://example.com/app", info_url="https://example.com/info"
+        ),
+        "подписка устройства": k.device_sub_kb(
+            1, apk_url="https://example.com/app", info_url="https://example.com/info"
+        ),
+        "выбор устройства для подписки": k.sub_devices_pick_kb([(1, "Телефон"), (2, "Комп")]),
         "тарифы (витрина сервиса)": k.tariffs_kb(),
     }
 

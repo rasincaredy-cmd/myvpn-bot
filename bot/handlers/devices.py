@@ -26,8 +26,10 @@ from bot.keyboards.inline import (
     cancel_only,
     device_card_kb,
     device_created_kb,
+    device_sub_kb,
     devices_list_kb,
     limit_reached_kb,
+    sub_devices_pick_kb,
     subscription_kb,
 )
 from bot.services import amnezia, relocate
@@ -62,6 +64,120 @@ def _sub_line(user) -> str:
     if not _sub_active(user):
         return f"истёк {fmt_msk(user.sub_expires_at, with_time=False)}"
     return f"до {fmt_msk(user.sub_expires_at)} (МСК)"
+
+
+ANDROID_APP_URL = "https://github.com/rasincaredy-cmd/moschata-vpn-android/releases/latest"
+
+
+def _sub_base_url() -> str:
+    from bot.config import settings
+
+    base = settings.miniapp_url.rstrip("/") if settings.miniapp_url else "http://localhost:8080"
+    if base.endswith("/app"):
+        base = base[:-4]
+    elif "/app" in base:
+        base = base.replace("/app", "")
+    return base
+
+
+def _build_sub_urls(token: str) -> tuple[str, str | None, bool]:
+    from bot.config import settings
+    from bot.utils.validators import get_lan_ip, is_valid_button_url
+
+    base = _sub_base_url()
+    sub_url = f"{base}/sub/{token}"
+    is_public = is_valid_button_url(sub_url)
+    lan_sub_url: str | None = None
+    if not is_public:
+        port = settings.webhook_port or 8080
+        lan_sub_url = f"http://{get_lan_ip()}:{port}/sub/{token}"
+    return sub_url, lan_sub_url, is_public
+
+
+def _guess_platform(label: str) -> str:
+    low = (label or "").lower()
+    if any(w in low for w in ("комп", "пк", "pc", "windows", "mac", "ноут", "linux", "десктоп")):
+        return "pc"
+    if any(w in low for w in ("iphone", "ipad", "ios", "айфон", "айпад")):
+        return "ios"
+    return "android"
+
+
+async def _can_auto_add_bypass(session: AsyncSession, user, device_id: int) -> bool:
+    if not _sub_active(user) or user.sub_max_bypass <= 0:
+        return False
+    dev_acc = await repo.list_wdtt_for_device(session, device_id)
+    if any(a.status == PeerStatus.ACTIVE for a in dev_acc):
+        return False
+    if await repo.count_active_wdtt_for_user(session, user.id) >= user.sub_max_bypass:
+        return False
+    servers = [s for s in await repo.list_ready_servers(session, for_user=user) if s.wdtt_enabled]
+    return bool(servers)
+
+
+async def _auto_issue_bypass_for_device(
+    session: AsyncSession, user, device, preferred_servers: list | None = None
+) -> bool:
+    """Автоматически выдаёт резервное подключение устройству, если в тарифе есть слот."""
+    from bot.services import bypass_issue
+
+    if not await _can_auto_add_bypass(session, user, device.id):
+        return False
+    ready = [s for s in await repo.list_ready_servers(session, for_user=user) if s.wdtt_enabled]
+    pref_ids = {s.id for s in (preferred_servers or [])}
+    candidates = sorted(ready, key=lambda s: (s.id not in pref_ids, s.id))
+    platform = _guess_platform(device.label)
+    for srv in candidates:
+        try:
+            await bypass_issue.issue(
+                session,
+                user,
+                server=srv,
+                device=device,
+                platform=platform,
+                transport="vk",
+            )
+            return True
+        except bypass_issue.NoCapacity:
+            continue
+        except SSHError as exc:
+            logger.warning("Auto-bypass for device {} on server {} failed: {}", device.id, srv.id, exc)
+            continue
+        except Exception:
+            logger.exception("Auto-bypass unexpected error for device {}", device.id)
+            return False
+    return False
+
+
+def _format_device_sub_text(
+    device_label: str,
+    sub_url: str,
+    lan_sub_url: str | None,
+    is_public: bool,
+    *,
+    rotated: bool = False,
+) -> str:
+    title = (
+        f"🔄 <b>Ссылка подписки «{ui.safe(device_label)}» обновлена!</b>"
+        if rotated
+        else f"🔗 <b>Подписка · {ui.safe(device_label)}</b>"
+    )
+    lines = [title, "", f"<code>{sub_url}</code>"]
+    if not is_public and lan_sub_url:
+        lines.extend(["", "<b>Для подключения в домашней сети:</b>", f"<code>{lan_sub_url}</code>"])
+    if rotated:
+        lines.extend(["", "⚠️ <i>Прежняя ссылка отключена только у этого устройства — остальные устройства работают как раньше.</i>"])
+    lines.extend([
+        "",
+        "💡 <i>Нажми на ссылку, чтобы скопировать её.</i>",
+        "",
+        "<b>Как подключиться:</b>",
+        "1. Поставь приложение <b>Moschata VPN</b> (Android) или <b>AmneziaVPN / Amnezia Clean</b>.",
+        "2. Вставь эту ссылку: в приложении открой <b>«Профили» → «+» → «Из ссылки»</b>.",
+        "",
+        f"Внутри этой ссылки — настройки <b>только для «{ui.safe(device_label)}»</b> (обычный VPN и резервное подключение). Они обновляются сами.",
+    ])
+    return "\n".join(lines)
 
 
 # --- Мои устройства ----------------------------------------------------------
@@ -215,6 +331,10 @@ async def step_device_label(message: Message, state: FSMContext, session: AsyncS
         made = await provision_device_peers(session, user, device)
         if not made:
             raise SSHError("не удалось создать конфиг ни на одной локации")
+        bypass_added = await _auto_issue_bypass_for_device(
+            session, user, device, [srv for srv, _p in made]
+        )
+        dev_token = await repo.get_or_create_device_sub_token(session, device.id)
         await session.commit()
     except SSHError as exc:
         await session.rollback()
@@ -237,10 +357,33 @@ async def step_device_label(message: Message, state: FSMContext, session: AsyncS
     import contextlib
     with contextlib.suppress(Exception):
         await status_msg.delete()
-    for _server, peer in made:
-        await ask_config_format(message.chat.id, session, peer)
+
+    sub_url, lan_sub_url, is_public = _build_sub_urls(dev_token)
+    bypass_note = (
+        "⚡ Резервное подключение уже добавлено внутрь ссылки."
+        if bypass_added
+        else "⚡ Резервное подключение можно добавить отдельно, если оно есть в тарифе."
+    )
+    msg_lines = [
+        f"🎉 <b>Устройство «{ui.safe(label)}» добавлено</b>\n",
+        f"🔗 <b>Персональная ссылка подписки</b> (нажми, чтобы скопировать):",
+        f"<code>{sub_url}</code>",
+    ]
+    if not is_public and lan_sub_url:
+        msg_lines.append(f"<code>{lan_sub_url}</code>")
+    msg_lines.extend([
+        "",
+        "1️⃣ Поставь <b>Moschata VPN</b> (Android) и вставь эту ссылку: «Профили» → «+» → «Из ссылки».",
+        f"2️⃣ {bypass_note}",
+        "3️⃣ Если пользуешься <b>AmneziaVPN</b> (iOS, ПК, роутер) — жми «📥 Конфиг (AmneziaVPN)» ниже.",
+    ])
     await message.answer(
-        t.device_created.format(label=label), reply_markup=device_created_kb()
+        "\n".join(msg_lines),
+        reply_markup=device_created_kb(
+            device.id,
+            apk_url=ANDROID_APP_URL,
+            info_url=f"{sub_url}/info" if is_public else None,
+        ),
     )
 
 
@@ -300,11 +443,13 @@ async def cb_dev_open(call: CallbackQuery, session: AsyncSession) -> None:
     # подписка не кончилась. Кулдаун здесь не смотрим — он живёт на экранах
     # переезда: карточка не должна ходить на каждый конфиг за его сроком.
     can_move = bool(active_peers) and active and _sub_active(user)
+    can_add_bypass = active and await _can_auto_add_bypass(session, user, device.id)
     await call.message.edit_text(
         "\n".join(lines),
         reply_markup=device_card_kb(
             device.id, can_get=active, can_revoke=active,
             locations=locations, can_move=can_move,
+            can_add_bypass=can_add_bypass,
         ),
     )
     await call.answer()
@@ -568,103 +713,207 @@ async def cb_sub_my(call: CallbackQuery, session: AsyncSession) -> None:
     await call.answer()
 
 
-@router.callback_query(F.data == f"{CB_SUB}:link")
-async def cb_sub_link(call: CallbackQuery, session: AsyncSession) -> None:
-    """Выдача персональной ссылки на подписку для автообновления в клиентах."""
-    from aiogram.utils.keyboard import InlineKeyboardBuilder
-    from bot.config import settings
+@router.callback_query(F.data.startswith(f"{CB_DEVICE}:sub:"))
+async def cb_dev_sub(call: CallbackQuery, session: AsyncSession) -> None:
+    """Показывает персональную ссылку подписки конкретного устройства."""
+    device_id = int(call.data.rsplit(":", 1)[-1])
+    device = await repo.get_device(session, device_id)
+    user = await repo.get_user_by_tg_id(session, call.from_user.id)
+    if device is None or user is None or device.user_id != user.id:
+        await call.answer("Не найдено", show_alert=True)
+        return
+    token = await repo.get_or_create_device_sub_token(session, device.id)
+    await session.commit()
+    sub_url, lan_sub_url, is_public = _build_sub_urls(token)
+    await call.message.edit_text(
+        _format_device_sub_text(device.label, sub_url, lan_sub_url, is_public),
+        reply_markup=device_sub_kb(
+            device.id,
+            apk_url=ANDROID_APP_URL,
+            info_url=f"{sub_url}/info" if is_public else None,
+        ),
+    )
+    await call.answer()
 
+
+@router.callback_query(F.data.startswith(f"{CB_DEVICE}:subrot:"))
+async def cb_dev_sub_rotate(call: CallbackQuery, session: AsyncSession) -> None:
+    """Смена персональной ссылки подписки только у выбранного устройства."""
+    device_id = int(call.data.rsplit(":", 1)[-1])
+    device = await repo.get_device(session, device_id)
+    user = await repo.get_user_by_tg_id(session, call.from_user.id)
+    if device is None or user is None or device.user_id != user.id:
+        await call.answer("Не найдено", show_alert=True)
+        return
+    new_token = await repo.rotate_device_sub_token(session, device.id)
+    await session.commit()
+    sub_url, lan_sub_url, is_public = _build_sub_urls(new_token)
+    await call.message.edit_text(
+        _format_device_sub_text(device.label, sub_url, lan_sub_url, is_public, rotated=True),
+        reply_markup=device_sub_kb(
+            device.id,
+            apk_url=ANDROID_APP_URL,
+            info_url=f"{sub_url}/info" if is_public else None,
+        ),
+    )
+    await call.answer("✅ Ссылка устройства обновлена! Прежняя больше не действует.", show_alert=True)
+
+
+@router.callback_query(F.data.startswith(f"{CB_DEVICE}:bypass:"))
+async def cb_dev_bypass(call: CallbackQuery, session: AsyncSession) -> None:
+    """Быстрое добавление резервного подключения к существующему устройству в 1 тап."""
+    device_id = int(call.data.rsplit(":", 1)[-1])
+    device = await repo.get_device(session, device_id)
+    user = await repo.get_user_by_tg_id(session, call.from_user.id)
+    if device is None or user is None or device.user_id != user.id:
+        await call.answer("Не найдено", show_alert=True)
+        return
+    if device.status != PeerStatus.ACTIVE or not _sub_active(user):
+        await call.answer("Устройство не активно", show_alert=True)
+        return
+    if await repo.count_active_wdtt_for_user(session, user.id) >= user.sub_max_bypass:
+        await call.message.edit_text(
+            ui.screen(
+                ui.title("⚡", "Все резервные подключения заняты"),
+                lead=f"В тарифе доступно {user.sub_max_bypass}.",
+                note="Добавь ещё одно в тарифе — неиспользованные дни не сгорят.",
+            ),
+            reply_markup=limit_reached_kb(f"{CB_DEVICE}:open:{device.id}"),
+        )
+        await call.answer()
+        return
+    await call.answer("Подключаю…")
+    ok = await _auto_issue_bypass_for_device(session, user, device)
+    if not ok:
+        await call.message.answer(
+            "⚠️ Не получилось создать резервное подключение — попробуй ещё раз чуть позже.",
+            reply_markup=back_to_menu(),
+        )
+        return
+    await session.commit()
+    token = await repo.get_or_create_device_sub_token(session, device.id)
+    await session.commit()
+    sub_url, lan_sub_url, is_public = _build_sub_urls(token)
+    await call.message.edit_text(
+        f"✅ <b>Резервное подключение добавлено к «{ui.safe(device.label)}»</b>\n\n"
+        + _format_device_sub_text(device.label, sub_url, lan_sub_url, is_public),
+        reply_markup=device_sub_kb(
+            device.id,
+            apk_url=ANDROID_APP_URL,
+            info_url=f"{sub_url}/info" if is_public else None,
+        ),
+    )
+
+
+async def _send_legacy_account_sub(call: CallbackQuery, session: AsyncSession, *, rotated: bool = False) -> None:
     user = await repo.get_or_create_user(
         session,
         tg_id=call.from_user.id,
         username=call.from_user.username,
         full_name=call.from_user.full_name,
     )
-    token = await repo.get_or_create_sub_token(session, user.id)
+    token = (
+        await repo.rotate_sub_token(session, user.id)
+        if rotated
+        else await repo.get_or_create_sub_token(session, user.id)
+    )
+    await session.commit()
+    sub_url, lan_sub_url, is_public = _build_sub_urls(token)
+    from aiogram.utils.keyboard import InlineKeyboardBuilder
 
-    base = settings.miniapp_url.rstrip("/") if settings.miniapp_url else "http://localhost:8080"
-    if "/app" in base:
-        base = base.replace("/app", "")
-    sub_url = f"{base}/sub/{token}"
-
-    from bot.utils.validators import get_lan_ip, is_valid_button_url
-
-    lan_ip = get_lan_ip()
-    port = settings.webhook_port or 8080
-    lan_sub_url = f"http://{lan_ip}:{port}/sub/{token}"
-
-    is_public = is_valid_button_url(sub_url)
-    text_lines = [
-        "🔗 <b>Ваша ссылка на подписку:</b>\n",
-        f"<code>{sub_url}</code>\n",
-    ]
+    head = (
+        "🔄 <b>Общая ссылка подписки обновлена!</b>"
+        if rotated
+        else "🌐 <b>Общая ссылка подписки (все устройства)</b>"
+    )
+    text_lines = [head, "", f"<code>{sub_url}</code>"]
     if not is_public and lan_sub_url:
-        text_lines.append(
-            "<b>Для подключения с телефона в домашней сети:</b>\n"
-            f"<code>{lan_sub_url}</code>\n"
-        )
+        text_lines.extend(["", "<b>Для подключения в домашней сети:</b>", f"<code>{lan_sub_url}</code>"])
     text_lines.extend([
-        "💡 <i>Нажмите на ссылку, чтобы скопировать её в буфер обмена.</i>\n",
-        "<b>📱 Как использовать в 1 клик:</b>",
-        "1. Откройте приложение <b>Moschata VPN</b> или <b>Amnezia Clean</b>.",
-        "2. Перейдите в раздел <b>«Профили» → «+» → «Из ссылки»</b> (или «Подписка»).",
-        "3. Вставьте скопированную ссылку.\n",
-        "Все доступные локации VPN и режимы <b>Резервного подключения</b> "
-        "добавятся мгновенно и будут автоматически обновляться при смене серверов!"
+        "",
+        "💡 <i>В общей ссылке собраны конфиги сразу всех устройств аккаунта (режим совместимости).</i>",
+        "Для одного устройства лучше брать его персональную ссылку в «📱 Устройства».",
     ])
-    text = "\n".join(text_lines)
 
     kb = InlineKeyboardBuilder()
-    if is_valid_button_url(sub_url):
+    sizes: list[int] = []
+    if is_public:
         kb.button(text="🌐 Открыть в браузере", url=f"{sub_url}/info")
-    kb.button(text="🔄 Сменить ссылку", callback_data=f"{CB_SUB}:rotate")
+        sizes.append(1)
+    kb.button(text="🔄 Сменить общую ссылку", callback_data=f"{CB_SUB}:rotate")
+    sizes.append(1)
     kb.button(text="‹ Подписка", callback_data=f"{CB_SUB}:my")
     kb.button(text="‹ Меню", callback_data=f"{CB_MENU}:open")
-    kb.adjust(1 if is_valid_button_url(sub_url) else 0, 1, 2)
+    sizes.append(2)
+    kb.adjust(*sizes)
 
-    await call.message.edit_text(text, reply_markup=kb.as_markup())
+    await call.message.edit_text("\n".join(text_lines), reply_markup=kb.as_markup())
+    if rotated:
+        await call.answer("✅ Общая ссылка обновлена! Прежняя больше не действует.", show_alert=True)
+    else:
+        await call.answer()
+
+
+@router.callback_query(F.data == f"{CB_SUB}:link")
+async def cb_sub_link(call: CallbackQuery, session: AsyncSession) -> None:
+    """Умная выдача подписки: по одному устройству сразу, при 2+ — выбор устройства."""
+    user = await repo.get_or_create_user(
+        session,
+        tg_id=call.from_user.id,
+        username=call.from_user.username,
+        full_name=call.from_user.full_name,
+    )
+    active_devs = await repo.list_devices_for_user(session, user.id, active_only=True)
+    if not active_devs:
+        from aiogram.utils.keyboard import InlineKeyboardBuilder
+
+        kb = InlineKeyboardBuilder()
+        if _sub_active(user) and user.sub_max_devices > 0:
+            kb.button(text="➕ Добавить устройство", callback_data=f"{CB_DEVICE}:add", style="primary")
+        kb.button(text="‹ Подписка", callback_data=f"{CB_SUB}:my")
+        kb.button(text="‹ Меню", callback_data=f"{CB_MENU}:open")
+        kb.adjust(1)
+        await call.message.edit_text(
+            "🔗 <b>Ссылки подписки</b>\n\n"
+            "Сначала добавь устройство — у каждого устройства будет своя чистая ссылка "
+            "подписки без перемешивания конфигов.",
+            reply_markup=kb.as_markup(),
+        )
+        await call.answer()
+        return
+
+    if len(active_devs) == 1:
+        dev = active_devs[0]
+        token = await repo.get_or_create_device_sub_token(session, dev.id)
+        await session.commit()
+        sub_url, lan_sub_url, is_public = _build_sub_urls(token)
+        await call.message.edit_text(
+            _format_device_sub_text(dev.label, sub_url, lan_sub_url, is_public),
+            reply_markup=device_sub_kb(
+                dev.id,
+                apk_url=ANDROID_APP_URL,
+                info_url=f"{sub_url}/info" if is_public else None,
+            ),
+        )
+        await call.answer()
+        return
+
+    rows = [(d.id, d.label) for d in active_devs]
+    await call.message.edit_text(
+        "🔗 <b>Персональные ссылки по устройствам</b>\n\n"
+        "У каждого устройства своя ссылка — так настройки телефона и компьютера не "
+        "смешиваются в одном приложении.\n\n"
+        "Выбери устройство:",
+        reply_markup=sub_devices_pick_kb(rows),
+    )
     await call.answer()
+
+
+@router.callback_query(F.data == f"{CB_SUB}:legacy")
+async def cb_sub_legacy(call: CallbackQuery, session: AsyncSession) -> None:
+    await _send_legacy_account_sub(call, session, rotated=False)
 
 
 @router.callback_query(F.data == f"{CB_SUB}:rotate")
 async def cb_sub_rotate(call: CallbackQuery, session: AsyncSession) -> None:
-    """Ротация персональной ссылки на подписку."""
-    from aiogram.utils.keyboard import InlineKeyboardBuilder
-    from bot.config import settings
-    from bot.utils.validators import is_valid_button_url
-
-    user = await repo.get_or_create_user(
-        session,
-        tg_id=call.from_user.id,
-        username=call.from_user.username,
-        full_name=call.from_user.full_name,
-    )
-    new_token = await repo.rotate_sub_token(session, user.id)
-
-    base = settings.miniapp_url.rstrip("/") if settings.miniapp_url else "http://localhost:8080"
-    if "/app" in base:
-        base = base.replace("/app", "")
-    sub_url = f"{base}/sub/{new_token}"
-
-    text_lines = [
-        "🔄 <b>Ваша ссылка на подписку обновлена!</b>\n",
-        f"<code>{sub_url}</code>\n",
-        "⚠️ <i>Прежняя ссылка аннулирована. Вставьте новую ссылку в ваше приложение Moschata VPN или Amnezia Clean.</i>\n",
-        "💡 <i>Нажмите на ссылку, чтобы скопировать её.</i>\n\n",
-        "Все доступные локации VPN и режимы <b>Резервного подключения</b> "
-        "добавятся мгновенно и будут автоматически обновляться!"
-    ]
-    text = "\n".join(text_lines)
-
-    kb = InlineKeyboardBuilder()
-    if is_valid_button_url(sub_url):
-        kb.button(text="🌐 Открыть в браузере", url=f"{sub_url}/info")
-    kb.button(text="🔄 Сменить ещё раз", callback_data=f"{CB_SUB}:rotate")
-    kb.button(text="‹ Подписка", callback_data=f"{CB_SUB}:my")
-    kb.button(text="‹ Меню", callback_data=f"{CB_MENU}:open")
-    kb.adjust(1 if is_valid_button_url(sub_url) else 0, 1, 2)
-
-    await call.message.edit_text(text, reply_markup=kb.as_markup())
-    await call.answer("✅ Ссылка обновлена! Прежняя ссылка больше не действует.", show_alert=True)
-
-
+    await _send_legacy_account_sub(call, session, rotated=True)

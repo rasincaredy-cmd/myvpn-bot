@@ -70,7 +70,11 @@ async def handle_subscription_info_page(request: web.Request) -> web.Response:
     status_text = "Активна" if data["is_active"] else ("Заблокирована" if data["is_blocked"] else "Истекла")
 
     proto = request.headers.get("X-Forwarded-Proto", request.scheme)
-    full_url = str(request.url.with_scheme(proto).with_path(f"/sub/{token}").with_query(""))
+    prefix = request.headers.get("X-Forwarded-Prefix", "").strip()
+    if prefix and not prefix.startswith("/"):
+        prefix = "/" + prefix
+    prefix = prefix.rstrip("/")
+    full_url = str(request.url.with_scheme(proto).with_path(f"{prefix}/sub/{token}").with_query(""))
 
     html_content = f"""<!DOCTYPE html>
 <html lang="ru">
@@ -194,7 +198,7 @@ async def handle_subscription_info_page(request: web.Request) -> web.Response:
     <div class="header">
       <div style="font-size: 32px;">🦫</div>
       <div>
-        <div class="title">Moschata VPN</div>
+        <div class="title">{html.escape(data.get("subscriptionName") or "Moschata VPN")}</div>
         <div class="badge">● {status_text}</div>
       </div>
     </div>
@@ -222,10 +226,12 @@ async def handle_subscription_info_page(request: web.Request) -> web.Response:
     <div class="link-box" id="subUrl">{full_url}</div>
 
     <button class="btn btn-primary" onclick="copyLink()">📋 Скопировать ссылку</button>
+    <a href="https://github.com/rasincaredy-cmd/moschata-vpn-android/releases/latest" class="btn btn-secondary" style="margin-bottom: 10px;" target="_blank" rel="noopener">📲 Скачать Moschata VPN (Android)</a>
     <a href="{full_url}?format=json" class="btn btn-secondary">📥 Скачать конфигурацию (.json)</a>
 
     <div class="hint">
-      Вставьте эту ссылку в приложении <b>Moschata VPN</b> (Профили → + → Из ссылки) или в <b>Amnezia Clean</b>. Конфигурация серверов и резервных подключений обновится автоматически.
+      <b>Для Android:</b> установите <b>Moschata VPN</b> и вставьте ссылку («Профили» → «+» → «Из ссылки»).<br>
+      <b>Для других устройств (iOS, ПК, Amnezia):</b> используйте обычные конфиги из бота или <b>Amnezia Clean</b>.
     </div>
   </div>
 

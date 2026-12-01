@@ -124,7 +124,7 @@ async def issue(
             "link": link,
             "expires_at": 0,
         }
-    elif server.host.startswith("48.102.") or settings.bot_token.startswith("9241381411:"):
+    elif settings.bot_token.startswith("9241381411:"):
         # Тестовый/изолированный режим: создаём рабочие реквизиты без SSH
         sim_pass = secrets.token_hex(8)
         sim_link = f"wdtt://{server.host}:56000:56001:9000:{sim_pass}:{vk_hashes or 'vk_test_hash'}#{label}"

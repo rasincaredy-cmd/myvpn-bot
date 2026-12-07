@@ -317,7 +317,11 @@ async def test_auto_issue_bypass_and_device_sub_isolation(session: AsyncSession,
 async def test_subscription_info_page_with_prefix_and_device(session: AsyncSession, monkeypatch) -> None:
     from aiohttp.test_utils import make_mocked_request
     from contextlib import asynccontextmanager
+    from bot.config import settings
     from bot.services import subscriptions_http
+
+    monkeypatch.setattr(settings, "s3_bucket", "")
+    monkeypatch.setattr(settings, "android_app_url", "")
 
     user = await repo.get_or_create_user(session, tg_id=999006, username="sub_web", full_name="Sub Web")
     user.sub_expires_at = datetime.now(timezone.utc) + timedelta(days=30)

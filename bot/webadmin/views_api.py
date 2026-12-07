@@ -367,7 +367,11 @@ async def api_user_detail(request: web.Request) -> web.Response:
             for w in wdtt_list
         ]
 
-        sub_token = user.sub_token or await repo.get_or_create_sub_token(session, user.id)
+        if user.sub_token:
+            sub_token = user.sub_token
+        else:
+            sub_token = await repo.get_or_create_sub_token(session, user.id)
+            await s3_mirror.sync_subscription_target(session, user, device=None, token=sub_token)
 
     return web.json_response({
         "id": user.id,
@@ -512,6 +516,9 @@ async def api_user_subscription(request: web.Request) -> web.Response:
             )
 
         await session.commit()
+
+        from bot.services import s3_mirror
+        await s3_mirror.sync_user_subscriptions(session, user.id)
 
         if turning_on:
             sub_line = f"до {fmt_msk(expires_at)} МСК" if expires_at else "бессрочная"
@@ -786,6 +793,7 @@ async def api_user_device_revoke(request: web.Request) -> web.Response:
             raise web.HTTPNotFound(text="Device not found")
 
         label = device.label
+        dev_token = device.sub_token
         await teardown.delete_device(
             session,
             device,
@@ -794,6 +802,10 @@ async def api_user_device_revoke(request: web.Request) -> web.Response:
             details=f"Устройство «{label}» удалено админом через веб-панель",
         )
         await session.commit()
+
+        from bot.services import s3_mirror
+        await s3_mirror.delete_subscription_token(dev_token)
+        await s3_mirror.sync_user_subscriptions(session, user.id)
 
     return web.json_response({"ok": True, "label": label})
 
@@ -823,6 +835,9 @@ async def api_user_bypass_revoke(request: web.Request) -> web.Response:
             details=f"Обход БС «{label}» удалён админом через веб-панель",
         )
         await session.commit()
+
+        from bot.services import s3_mirror
+        await s3_mirror.sync_user_subscriptions(session, user.id)
 
     return web.json_response({"ok": True, "label": label})
 

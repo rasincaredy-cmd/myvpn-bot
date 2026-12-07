@@ -347,6 +347,14 @@ async def test_api_user_detail_uses_s3_sub_urls_when_enabled(session: AsyncSessi
     monkeypatch.setattr(settings, "s3_secret_key", "YCPf_SECRET")
     monkeypatch.setattr(settings, "s3_public_base_url", "")
 
+    synced_calls: list[tuple[int, str | None]] = []
+
+    async def fake_sync_target(sess, u, *, device=None, token=None, http_session=None):
+        synced_calls.append((u.id, token))
+        return True
+
+    monkeypatch.setattr("bot.services.s3_mirror.sync_subscription_target", fake_sync_target)
+
     user = await repo.get_or_create_user(session, tg_id=888007, username="s3_web", full_name="S3 Web")
     dev = await repo.create_device(session, user_id=user.id, label="Mom Phone")
     await session.commit()
@@ -359,6 +367,13 @@ async def test_api_user_detail_uses_s3_sub_urls_when_enabled(session: AsyncSessi
     assert data["sub_url"] == f"https://storage.yandexcloud.net/moschata/sub/{data['sub_token']}.json"
     assert len(data["devices"]) == 1
     assert data["devices"][0]["sub_url"] == f"https://storage.yandexcloud.net/moschata/sub/{dev.sub_token}.json"
+    assert synced_calls == [(user.id, data["sub_token"])]
+
+    # Повторное открытие карточки при уже существующем токене не делает лишний PUT
+    synced_calls.clear()
+    resp2 = await views_api.api_user_detail(req)
+    assert resp2.status == 200
+    assert synced_calls == []
 
 
 

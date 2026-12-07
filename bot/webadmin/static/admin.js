@@ -216,7 +216,14 @@ async function openUserModal(userId) {
   document.getElementById('user-card-traffic').innerText = `${data.traffic_used_mb} МБ / ${data.traffic_limit_mb ? data.traffic_limit_mb + ' МБ' : 'Безлимит'}`;
   document.getElementById('user-card-limits').innerText = `📱 ${data.sub_max_devices} устр. / 🛡 ${data.sub_max_bypass} обход.`;
 
-  document.getElementById('user-card-sub-url').value = `${window.location.origin}${data.sub_url}`;
+  const resolveSubUrl = (raw) => {
+    if (!raw) return '';
+    return raw.startsWith('http://') || raw.startsWith('https://')
+      ? raw
+      : `${window.location.origin}${raw}`;
+  };
+
+  document.getElementById('user-card-sub-url').value = resolveSubUrl(data.sub_url);
 
   // Рендер пиров и устройств
   const devList = document.getElementById('user-devices-list');
@@ -231,6 +238,10 @@ async function openUserModal(userId) {
       const statusBadge = isActive
         ? '<span class="badge badge-success">Активен</span>'
         : `<span class="badge badge-subtle">${d.status}</span>`;
+      const devSubUrl = resolveSubUrl(d.sub_url);
+      const copyBtn = devSubUrl
+        ? `<button class="btn btn-secondary btn-sm" onclick="copyText('${devSubUrl.replace(/'/g, "\\'")}', 'Ссылка устройства скопирована!')" title="Скопировать ссылку подписки устройства">🔗</button>`
+        : '';
 
       card.innerHTML = `
         <div class="item-info">
@@ -238,6 +249,7 @@ async function openUserModal(userId) {
           <small class="text-muted">Создан: ${d.created_at}</small>
         </div>
         <div class="item-actions">
+          ${copyBtn}
           <button class="btn btn-secondary btn-sm" onclick="sendDeviceConfig(${data.id}, ${d.id}, '${d.label}')" title="Отправить .conf файл пользователю в Telegram">📤 В TG</button>
           <button class="btn btn-secondary btn-sm" onclick="downloadDeviceConfig(${data.id}, ${d.id}, '${d.label}')" title="Скачать файл конфигурации">📥 .conf</button>
           <button class="btn btn-danger btn-sm" onclick="revokeDevice(${data.id}, ${d.id}, '${d.label}')" title="Удалить устройство">🗑</button>
@@ -611,8 +623,11 @@ function openModal(id) {
 function closeModal(id) {
   document.getElementById(id).classList.remove('active');
 }
+function copyText(text, msg) {
+  navigator.clipboard.writeText(text);
+  alert(msg || 'Скопировано!');
+}
 function copySubUrl() {
   const input = document.getElementById('user-card-sub-url');
-  navigator.clipboard.writeText(input.value);
-  alert('Ссылка на подписку скопирована!');
+  copyText(input.value, 'Ссылка на подписку скопирована!');
 }

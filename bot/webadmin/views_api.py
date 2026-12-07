@@ -320,11 +320,22 @@ async def api_user_detail(request: web.Request) -> web.Response:
         wdtt_list = await repo.list_wdtt_for_user(session, user.id)
         traffic_used = await repo.sub_traffic_used(session, user)
 
+        from bot.services import s3_mirror
+
+        def _webadmin_sub_url(tok: str | None) -> str:
+            if not tok:
+                return ""
+            if settings.s3_enabled:
+                return s3_mirror.sub_json_url(tok)
+            return f"/sub/{tok}"
+
         devices_json = [
             {
                 "id": d.id,
                 "label": d.label,
                 "status": d.status.value if hasattr(d.status, "value") else str(d.status),
+                "sub_token": d.sub_token or "",
+                "sub_url": _webadmin_sub_url(d.sub_token),
                 "created_at": fmt_msk(d.created_at),
             }
             for d in devices
@@ -379,7 +390,7 @@ async def api_user_detail(request: web.Request) -> web.Response:
             if user.sub_traffic_limit_bytes else 0
         ),
         "sub_token": sub_token,
-        "sub_url": f"/sub/{sub_token}",
+        "sub_url": _webadmin_sub_url(sub_token),
         "devices": devices_json,
         "peers": peers_json,
         "bypass": wdtt_json,
@@ -565,7 +576,11 @@ async def api_user_action(request: web.Request) -> web.Response:
             from bot.services import s3_mirror
             await s3_mirror.delete_subscription_token(old_token)
             await s3_mirror.sync_subscription_target(session, user, device=None, token=new_token)
-            sub_url, _info, _lan, _pub = s3_mirror.build_sub_urls(new_token)
+            sub_url = (
+                s3_mirror.sub_json_url(new_token)
+                if settings.s3_enabled
+                else f"/sub/{new_token}"
+            )
             return web.json_response({"ok": True, "sub_token": new_token, "sub_url": sub_url})
 
         if action == "adjust_balance":

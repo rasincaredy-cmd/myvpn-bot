@@ -331,5 +331,36 @@ async def test_api_user_bypass_revoke(session: AsyncSession, monkeypatch) -> Non
     assert check is None
 
 
+@pytest.mark.asyncio
+async def test_api_user_detail_uses_s3_sub_urls_when_enabled(session: AsyncSession, monkeypatch) -> None:
+    from contextlib import asynccontextmanager
+    from aiohttp.test_utils import make_mocked_request
+    import json
+
+    @asynccontextmanager
+    async def fake_session_scope():
+        yield session
+
+    monkeypatch.setattr("bot.webadmin.views_api.session_scope", fake_session_scope)
+    monkeypatch.setattr(settings, "s3_bucket", "moschata")
+    monkeypatch.setattr(settings, "s3_access_key", "YCAJ_TEST")
+    monkeypatch.setattr(settings, "s3_secret_key", "YCPf_SECRET")
+    monkeypatch.setattr(settings, "s3_public_base_url", "")
+
+    user = await repo.get_or_create_user(session, tg_id=888007, username="s3_web", full_name="S3 Web")
+    dev = await repo.create_device(session, user_id=user.id, label="Mom Phone")
+    await session.commit()
+
+    req = make_mocked_request("GET", f"/admin/api/users/{user.id}", match_info={"id": str(user.id)})
+    resp = await views_api.api_user_detail(req)
+    assert resp.status == 200
+    data = json.loads(resp.text)
+
+    assert data["sub_url"] == f"https://storage.yandexcloud.net/moschata/sub/{data['sub_token']}.json"
+    assert len(data["devices"]) == 1
+    assert data["devices"][0]["sub_url"] == f"https://storage.yandexcloud.net/moschata/sub/{dev.sub_token}.json"
+
+
+
 
 

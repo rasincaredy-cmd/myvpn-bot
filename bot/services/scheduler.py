@@ -782,12 +782,21 @@ async def run() -> None:
         except Exception:
             logger.exception("Scheduler _run_checks crashed")
 
-        if settings.s3_enabled and tick_num % 6 == 0:
+        if settings.s3_enabled and (tick_num == 1 or tick_num % 6 == 0):
             try:
-                from bot.services import s3_mirror
+                from bot.services import app_mirror, s3_mirror
 
-                async with session_scope() as s3_session:
-                    await s3_mirror.sync_all_subscriptions(s3_session)
+                if tick_num % 6 == 0:
+                    async with session_scope() as s3_session:
+                        await s3_mirror.sync_all_subscriptions(s3_session)
+
+                updated_app_tag = await app_mirror.sync_android_app_mirror()
+                if updated_app_tag:
+                    for admin_id in settings.admin_ids:
+                        await _notify(
+                            admin_id,
+                            f"📲 <b>S3-зеркало Moschata VPN обновлено до {ui.safe(updated_app_tag)}</b>",
+                        )
             except Exception:
                 logger.exception("Scheduler S3 periodic sync failed")
 

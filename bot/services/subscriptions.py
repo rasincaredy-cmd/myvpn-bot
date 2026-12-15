@@ -127,52 +127,38 @@ async def build_subscription_data(
                 password = decrypt(acc.password_enc)
                 full_uri = link_with_host(raw_uri, srv.host)
 
-                transport = getattr(acc, "transport", "vk") or "vk"
-                loc_name = srv.location or srv.name
+                if "openflux://" in full_uri:
+                    continue
 
+                loc_name = srv.location or srv.name
                 label_str = (acc.label or "").lower()
                 is_pc = any(w in label_str for w in ("комп", "пк", "pc", "windows", "десктоп", "mac", "ноутбук"))
                 dev_type = "pc" if is_pc else "phone"
 
-                if "openflux://" in full_uri or transport == "yandex":
-                    title = f"📄 {loc_name} Резервное подключение Яндекс ({acc.label})"
-                    uris.append(full_uri)
-                    profiles_json.append({
-                        "name": title,
-                        "type": "yandex_docs",
-                        "transport": "wss",
-                        "peer": "docs.yandex.ru:443",
-                        "password": password,
-                        "server": srv.host,
-                        "uri": full_uri,
-                        "device": dev_type,
-                        "trafficMb": round(acc.traffic_used_bytes / (1024 * 1024), 2),
-                    })
-                else:
-                    # Разбираем wdtt://host:dtls:wg:tun:pass:hash#label
-                    vk_hash = ""
-                    if "://" in full_uri:
-                        body_part = full_uri.split("://", 1)[1].partition("#")[0]
-                        parts = body_part.split(":")
-                        if len(parts) >= 6:
-                            vk_hash = parts[5]
+                # Разбираем wdtt://host:dtls:wg:tun:pass:hash#label
+                vk_hash = ""
+                if "://" in full_uri:
+                    body_part = full_uri.split("://", 1)[1].partition("#")[0]
+                    parts = body_part.split(":")
+                    if len(parts) >= 6:
+                        vk_hash = parts[5]
 
-                    title = f"⚡ {loc_name} Резервное подключение ({acc.label})"
-                    uris.append(full_uri)
+                title = f"⚡ {loc_name} Резервное подключение ({acc.label})"
+                uris.append(full_uri)
 
-                    # qWDTT-порт: стандартный DTLS-порт 56000
-                    peer_endpoint = f"{srv.host}:56000"
-                    profiles_json.append({
-                        "name": title,
-                        "type": "qwdtt",
-                        "peer": peer_endpoint,
-                        "hashes": vk_hash or settings.wdtt_vk_hashes,
-                        "workers": 9,
-                        "port": 9000,
-                        "password": password,
-                        "device": dev_type,
-                        "trafficMb": round(acc.traffic_used_bytes / (1024 * 1024), 2),
-                    })
+                # qWDTT-порт: стандартный DTLS-порт 56000
+                peer_endpoint = f"{srv.host}:56000"
+                profiles_json.append({
+                    "name": title,
+                    "type": "qwdtt",
+                    "peer": peer_endpoint,
+                    "hashes": vk_hash or settings.wdtt_vk_hashes,
+                    "workers": 9,
+                    "port": 9000,
+                    "password": password,
+                    "device": dev_type,
+                    "trafficMb": round(acc.traffic_used_bytes / (1024 * 1024), 2),
+                })
             except Exception:
                 continue
 

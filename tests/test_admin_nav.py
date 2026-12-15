@@ -69,3 +69,35 @@ class TestAdminMoveButton:
         kb = admin_peer_card(peer_id=42, server_id=9, can_revoke=False, can_move=False)
 
         assert "adm:move:42" not in _callbacks(kb)
+
+
+class TestRestoredAdminAndServerOps:
+    def test_admin_menu_has_web_panel_link(self) -> None:
+        from bot.keyboards.inline import admin_panel_menu, main_menu
+        from bot.keyboards.inline.menu import MenuState
+
+        adm_kb = admin_panel_menu()
+        assert "pnl:web_link" in _callbacks(adm_kb)
+
+        menu_kb = main_menu(is_admin=True, state=MenuState(True, True, False))
+        assert "pnl:main" in _callbacks(menu_kb)
+
+    def test_server_card_has_ip_and_console(self) -> None:
+        from bot.keyboards.inline import server_card
+
+        kb = server_card(server_id=5, wdtt_enabled=True)
+        cbs = _callbacks(kb)
+        assert "srv:chgip:5" in cbs
+        assert "srv:cmd:5" in cbs
+
+    def test_server_ops_keyboards(self) -> None:
+        from bot.handlers.servers.ops import _chgip_confirm_kb, _console_kb
+
+        console_cbs = _callbacks(_console_kb(5))
+        assert "srv:cmdrun:5:svc" in console_cbs
+        assert "srv:open:5" in console_cbs
+
+        chgip_cbs = _callbacks(_chgip_confirm_kb(5))
+        assert "srv:chgipgo:5:1" in chgip_cbs
+        assert "srv:chgipgo:5:0" in chgip_cbs
+

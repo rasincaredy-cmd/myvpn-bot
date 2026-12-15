@@ -15,6 +15,7 @@ from bot.keyboards.inline.prefixes import (
 
 def admin_panel_menu() -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
+    kb.button(text="🌐 Веб-панель",            callback_data=f"{CB_PANEL}:web_link")
     kb.button(text="🛠 Установить VPN на VPS", callback_data=f"{CB_INSTALL}:start")
     kb.button(text="🖥 Серверы",               callback_data=f"{CB_SERVERS}:list")
     kb.button(text="📊 Статистика",   callback_data=f"{CB_PANEL}:stats")

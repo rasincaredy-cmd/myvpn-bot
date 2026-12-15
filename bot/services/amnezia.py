@@ -42,14 +42,22 @@ class AmneziaParams:
     I3: str = ""
     I4: str = ""
     I5: str = ""
+    HeaderProtectionKey: str = ""
+    ContentPaddingAddition: str = ""
+    RandomTrailers: str = ""
+    DisableCookies: str = ""
 
     def to_json(self) -> str:
         data = asdict(self)
-        # Сохраняем обратную совместимость компактного JSON для незаданных AWG 2.0 полей
+        # Сохраняем обратную совместимость компактного JSON для незаданных AWG 2.0/3.1 полей
         for opt_int in ("S3", "S4"):
             if not data.get(opt_int):
                 data.pop(opt_int, None)
-        for opt_str in ("I1", "I2", "I3", "I4", "I5"):
+        for opt_str in (
+            "I1", "I2", "I3", "I4", "I5",
+            "HeaderProtectionKey", "ContentPaddingAddition",
+            "RandomTrailers", "DisableCookies",
+        ):
             if not data.get(opt_str):
                 data.pop(opt_str, None)
         return json.dumps(data)
@@ -81,6 +89,14 @@ class AmneziaParams:
         for idx, tag in enumerate((self.I1, self.I2, self.I3, self.I4, self.I5), start=1):
             if tag:
                 lines.append(f"I{idx} = {tag}")
+        if self.HeaderProtectionKey:
+            lines.append(f"HeaderProtectionKey = {self.HeaderProtectionKey}")
+        if self.ContentPaddingAddition:
+            lines.append(f"ContentPaddingAddition = {self.ContentPaddingAddition}")
+        if self.RandomTrailers:
+            lines.append(f"RandomTrailers = {self.RandomTrailers}")
+        if self.DisableCookies:
+            lines.append(f"DisableCookies = {self.DisableCookies}")
         return "\n".join(lines) + "\n"
 
 

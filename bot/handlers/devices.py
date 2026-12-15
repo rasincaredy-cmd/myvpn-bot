@@ -32,7 +32,7 @@ from bot.keyboards.inline import (
     sub_devices_pick_kb,
     subscription_kb,
 )
-from bot.services import amnezia, relocate, s3_mirror
+from bot.services import amnezia, bypass_issue, relocate, s3_mirror
 from bot.services.ssh import SSHError
 from bot.states.install import DeviceStates
 from bot.texts import t, ui
@@ -83,59 +83,15 @@ def _build_sub_urls(token: str) -> tuple[str, str | None, str | None, bool]:
     return s3_mirror.build_sub_urls(token)
 
 
-def _guess_platform(label: str) -> str:
-    low = (label or "").lower()
-    if any(w in low for w in ("комп", "пк", "pc", "windows", "mac", "ноут", "linux", "десктоп")):
-        return "pc"
-    if any(w in low for w in ("iphone", "ipad", "ios", "айфон", "айпад")):
-        return "ios"
-    return "android"
-
-
 async def _can_auto_add_bypass(session: AsyncSession, user, device_id: int) -> bool:
-    if not _sub_active(user) or user.sub_max_bypass <= 0:
-        return False
-    dev_acc = await repo.list_wdtt_for_device(session, device_id)
-    if any(a.status == PeerStatus.ACTIVE for a in dev_acc):
-        return False
-    if await repo.count_active_wdtt_for_user(session, user.id) >= user.sub_max_bypass:
-        return False
-    servers = [s for s in await repo.list_ready_servers(session, for_user=user) if s.wdtt_enabled]
-    return bool(servers)
+    return await bypass_issue.can_auto_add_for_device(session, user, device_id)
 
 
 async def _auto_issue_bypass_for_device(
     session: AsyncSession, user, device, preferred_servers: list | None = None
 ) -> bool:
     """Автоматически выдаёт резервное подключение устройству, если в тарифе есть слот."""
-    from bot.services import bypass_issue
-
-    if not await _can_auto_add_bypass(session, user, device.id):
-        return False
-    ready = [s for s in await repo.list_ready_servers(session, for_user=user) if s.wdtt_enabled]
-    pref_ids = {s.id for s in (preferred_servers or [])}
-    candidates = sorted(ready, key=lambda s: (s.id not in pref_ids, s.id))
-    platform = _guess_platform(device.label)
-    for srv in candidates:
-        try:
-            await bypass_issue.issue(
-                session,
-                user,
-                server=srv,
-                device=device,
-                platform=platform,
-                transport="vk",
-            )
-            return True
-        except bypass_issue.NoCapacity:
-            continue
-        except SSHError as exc:
-            logger.warning("Auto-bypass for device {} on server {} failed: {}", device.id, srv.id, exc)
-            continue
-        except Exception:
-            logger.exception("Auto-bypass unexpected error for device {}", device.id)
-            return False
-    return False
+    return await bypass_issue.auto_issue_for_device(session, user, device, preferred_servers)
 
 
 def _format_device_sub_text(

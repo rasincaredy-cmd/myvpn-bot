@@ -11,14 +11,15 @@ from __future__ import annotations
 import math
 from datetime import datetime, timezone
 
+from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot.config import settings
 from bot.db import repo
-from bot.db.models import AuditAction, Server, WdttAccess
+from bot.db.models import AuditAction, PeerStatus, Server, WdttAccess
 from bot.services import wdtt as wdtt_svc
 from bot.services.crypto import decrypt, encrypt
-from bot.services.ssh import SSHClient
+from bot.services.ssh import SSHClient, SSHError
 from bot.utils.timefmt import as_utc
 
 
@@ -93,7 +94,6 @@ async def issue(
     platform: str,
     vk_hashes: str | None = None,
     transport: str = "vk",
-    yandex_doc: str | None = None,
 ) -> tuple[WdttAccess, str]:
     """Создаёт доступ на сервере и запись в базе. Возвращает (запись, ссылка).
 
@@ -114,17 +114,7 @@ async def issue(
     )
 
     import secrets
-    if transport == "yandex":
-        # Формируем защищённое подключение через Яндекс.Документы (OpenFlux)
-        doc_id = yandex_doc or f"room_{secrets.token_hex(6)}"
-        password = secrets.token_urlsafe(16)
-        link = f"openflux://{password}@docs.yandex.ru:443/doc/{doc_id}?server={server.host}#{label}"
-        res = {
-            "password": password,
-            "link": link,
-            "expires_at": 0,
-        }
-    elif settings.bot_token.startswith("9241381411:"):
+    if settings.bot_token.startswith("9241381411:"):
         # Тестовый/изолированный режим: создаём рабочие реквизиты без SSH
         sim_pass = secrets.token_hex(8)
         sim_link = f"wdtt://{server.host}:56000:56001:9000:{sim_pass}:{vk_hashes or 'vk_test_hash'}#{label}"
@@ -144,13 +134,11 @@ async def issue(
                 binary=settings.wdtt_binary_path,
             )
 
-    link = res["link"]
-    if transport == "vk":
-        # Адрес в ссылку ставим свой: сервер мог запомнить прежний IP и отдавать
-        # его до перезапуска демона (см. wdtt_svc.link_with_host).
-        link = wdtt_svc.link_with_host(res["link"], server.host)
-        if platform == "pc":
-            link = f"{link}#{label}"
+    # Адрес в ссылку ставим свой: сервер мог запомнить прежний IP и отдавать
+    # его до перезапуска демона (см. wdtt_svc.link_with_host).
+    link = wdtt_svc.link_with_host(res["link"], server.host)
+    if platform == "pc":
+        link = f"{link}#{label}"
 
     access = await repo.create_wdtt_access(
         session,
@@ -162,8 +150,8 @@ async def issue(
         password_enc=encrypt(res["password"]),
         expires_at=None,  # срок гейтит подписка на уровне устройства
         platform=platform,
-        vk_own=bool(vk_hashes or yandex_doc),
-        transport=transport,
+        vk_own=bool(vk_hashes),
+        transport="vk",
     )
     # Выдача — такое же событие доступа, как выдача конфига VPN: без него в
     # истории юзера подключение появляется из ниоткуда и исчезает при отзыве.
@@ -173,6 +161,60 @@ async def issue(
         target_user_id=user.id,
         target_type="wdtt",
         target_id=access.id,
-        details=f"Резервное подключение «{label}» ({transport}) на сервере «{server.name}» ({platform})",  # wording: ok — аудит-лог админа
+        details=f"Резервное подключение «{label}» (vk) на сервере «{server.name}» ({platform})",  # wording: ok — аудит-лог админа
     )
     return access, link
+
+
+def guess_platform(label: str) -> str:
+    low = (label or "").lower()
+    if any(w in low for w in ("комп", "пк", "pc", "windows", "mac", "ноут", "linux", "десктоп")):
+        return "pc"
+    if any(w in low for w in ("iphone", "ipad", "ios", "айфон", "айпад")):
+        return "ios"
+    return "android"
+
+
+async def can_auto_add_for_device(session: AsyncSession, user, device_id: int) -> bool:
+    if user.sub_expires_at is not None and as_utc(user.sub_expires_at) <= datetime.now(timezone.utc):
+        return False
+    if user.sub_max_bypass <= 0:
+        return False
+    dev_acc = await repo.list_wdtt_for_device(session, device_id)
+    if any(a.status == PeerStatus.ACTIVE for a in dev_acc):
+        return False
+    if await repo.count_active_wdtt_for_user(session, user.id) >= user.sub_max_bypass:
+        return False
+    servers = [s for s in await repo.list_ready_servers(session, for_user=user) if s.wdtt_enabled]
+    return bool(servers)
+
+
+async def auto_issue_for_device(
+    session: AsyncSession, user, device, preferred_servers: list | None = None
+) -> bool:
+    """Автоматически выдаёт резервное подключение устройству, если в тарифе есть слот."""
+    if not await can_auto_add_for_device(session, user, device.id):
+        return False
+    ready = [s for s in await repo.list_ready_servers(session, for_user=user) if s.wdtt_enabled]
+    pref_ids = {s.id for s in (preferred_servers or [])}
+    candidates = sorted(ready, key=lambda s: (s.id not in pref_ids, s.id))
+    platform = guess_platform(device.label)
+    for srv in candidates:
+        try:
+            await issue(
+                session,
+                user,
+                server=srv,
+                device=device,
+                platform=platform,
+            )
+            return True
+        except NoCapacity:
+            continue
+        except SSHError as exc:
+            logger.warning("Auto-bypass for device {} on server {} failed: {}", device.id, srv.id, exc)
+            continue
+        except Exception:
+            logger.exception("Auto-bypass unexpected error for device {}", device.id)
+            return False
+    return False

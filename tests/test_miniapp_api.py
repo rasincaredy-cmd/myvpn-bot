@@ -494,16 +494,6 @@ class TestBypass:
         )
         assert res["error"] == "limit"
 
-    async def test_own_vk_link_is_checked(self, env: Env, monkeypatch) -> None:
-        self._mute(monkeypatch)
-        await make_user(env, bypass=1)
-        await self._server(env)
-        res = await env.post("/api/bypass", {
-            "location": "🇳🇱 Нидерланды", "platform": "android",
-            "vk": "https://example.com/nonsense",
-        }, expect=400)
-        assert res["error"] == "bad_vk"
-
     async def test_unknown_platform_is_refused(self, env: Env, monkeypatch) -> None:
         self._mute(monkeypatch)
         await make_user(env, bypass=1)
@@ -526,6 +516,17 @@ class TestBypass:
         )
         await env.post(f"/api/bypass/{made['id']}/delete")
         assert (await env.get("/api/bypass"))["items"] == []
+
+    async def test_device_create_auto_issues_bypass(self, env: Env, monkeypatch) -> None:
+        self._mute(monkeypatch)
+        mute_provision(monkeypatch)
+        await make_user(env, bypass=1)
+        await self._server(env)
+        created = await env.post("/api/devices", {"label": "Телефон"})
+        assert created["id"]
+        listed = await env.get("/api/bypass")
+        assert listed["used"] == 1
+        assert listed["items"][0]["label"] == "Телефон"
 
 
 async def _true() -> bool:

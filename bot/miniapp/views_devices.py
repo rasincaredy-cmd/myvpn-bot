@@ -175,6 +175,10 @@ async def device_create(request: web.Request, ctx: Ctx) -> dict:
         made = await provision_device_peers(session, user, device)
         if not made:
             raise SSHError("не удалось создать конфиг ни на одной локации")
+        await bypass_issue.auto_issue_for_device(
+            session, user, device, [srv for srv, _p in made]
+        )
+        await repo.get_or_create_device_sub_token(session, device.id)
     except SSHError as exc:
         await session.rollback()
         logger.warning("Мини-приложение: устройство не создано: {}", exc)
@@ -184,6 +188,9 @@ async def device_create(request: web.Request, ctx: Ctx) -> dict:
             "стороне. Подожди пару минут и попробуй ещё раз.",
             status=503,
         ) from None
+    await session.commit()
+    from bot.services import s3_mirror
+    await s3_mirror.sync_user_subscriptions(session, user.id)
     logger.info("Мини-приложение: юзер {} создал устройство {}", user.id, device.id)
     return {"id": device.id, "label": device.label, "configs": len(made)}
 
@@ -362,14 +369,6 @@ async def bypass_list(request: web.Request, ctx: Ctx) -> dict:
     }
 
 
-def _normalize_vk(raw: str) -> str:
-    v = raw.strip()
-    for p in ("https://", "http://"):
-        if v.startswith(p):
-            v = v[len(p):]
-    return v.strip().strip("/")
-
-
 @authorized(action=True)
 async def bypass_create(request: web.Request, ctx: Ctx) -> dict:
     session, user = ctx.session, ctx.user
@@ -404,14 +403,10 @@ async def bypass_create(request: web.Request, ctx: Ctx) -> dict:
         if device.status != PeerStatus.ACTIVE:
             raise ApiError("not_found", "Устройство недоступно.", status=404)
 
-    vk = _normalize_vk(str(data.get("vk") or ""))
-    if vk and "vk" not in vk.lower():
-        raise ApiError("bad_vk", "Похоже, это не ссылка на звонок VK.")
-
     try:
         access, link = await bypass_issue.issue(
             session, user,
-            server=server, device=device, platform=platform, vk_hashes=vk or None,
+            server=server, device=device, platform=platform,
         )
     except bypass_issue.NoCapacity:
         raise ApiError(

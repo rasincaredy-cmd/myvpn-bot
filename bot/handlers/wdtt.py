@@ -30,11 +30,8 @@ from bot.keyboards.inline import (
     server_card,
     wdtt_platform_kb,
     wdtt_pick_device_kb,
-    wdtt_transport_choice_kb,
     wdtt_user_card_kb,
     wdtt_user_list_kb,
-    wdtt_vk_choice_kb,
-    wdtt_yandex_choice_kb,
 )
 from bot.services import bypass_issue, wdtt as wdtt_svc
 from bot.services.crypto import decrypt
@@ -152,9 +149,7 @@ async def cb_wdtt_my(call: CallbackQuery, state: FSMContext, session: AsyncSessi
     for a in page_items:
         plat = _PLATFORMS.get(a.platform, ("", ""))[0] if a.platform else ""
         label = f"{a.label} · {plat}" if plat else a.label
-        transport = getattr(a, "transport", "vk") or "vk"
-        icon = "📄" if transport == "yandex" else "⚡"
-        mark = _mark(a.status) if a.status != PeerStatus.ACTIVE else icon
+        mark = _mark(a.status) if a.status != PeerStatus.ACTIVE else "⚡"
         rows.append((a.id, mark, label, labels.get(a.server_id, "?")))
 
     # Лимит доступов юзер видит в шапке — как у устройств.
@@ -198,17 +193,10 @@ async def cb_wdtt_my_open(call: CallbackQuery, session: AsyncSession) -> None:
     labels = await repo.server_labels_map(session)
     plat = _PLATFORMS.get(access.platform, ("—", ""))[0] if access.platform else "—"
     from bot.services import amnezia
-    # Чья VK-ссылка или документ зашит в доступ
-    vk = {True: "своя", False: "сервиса"}.get(access.vk_own)
-    transport = getattr(access, "transport", "vk") or "vk"
-    transport_title = "Яндекс.Документы (OpenFlux)" if transport == "yandex" else "VK Звонки (qWDTT)"
-    icon = "📄" if transport == "yandex" else "⚡"
     text = (
-        f"{icon} <b>{access.label}</b>\n"
-        f"• Технология: <b>{transport_title}</b>\n"
+        f"⚡ <b>{access.label}</b>\n"
         f"• Платформа: <b>{plat}</b>\n"
-        + (f"• Адрес подключения: <b>{vk}</b>\n" if vk else "")
-        + f"• 🌍 Локация: <b>{ui.safe(labels.get(access.server_id, '—'))}</b>\n"
+        f"• 🌍 Локация: <b>{ui.safe(labels.get(access.server_id, '—'))}</b>\n"
         f"• Статус: <b>{t.STATUS_RU.get(access.status, access.status)}</b>\n"
         f"• 📊 Трафик: {amnezia.fmt_bytes(access.traffic_used_bytes)}"
     )
@@ -234,20 +222,6 @@ async def cb_wdtt_my_link(call: CallbackQuery, session: AsyncSession) -> None:
         return
     if access.status != PeerStatus.ACTIVE:
         await call.answer("Доступ отозван", show_alert=True)
-        return
-    transport = getattr(access, "transport", "vk") or "vk"
-    if transport == "yandex":
-        app = "Moschata VPN / OpenFlux" if access.platform == "android" else "OpenFlux Desktop"
-        app_line = f"Импортируй её в приложение резервного подключения — <b>{app}</b>."
-        link_str = await _link_for(session, access)
-        text = (
-            f"🔗 <b>Твоя ссылка резервного подключения (Яндекс.Документы)</b>:\n\n"
-            f"<code>{link_str}</code>\n\n"
-            f"{app_line}\n"
-            "В приложении выбери добавление профиля → импорт ссылки из буфера."
-        )
-        await call.message.answer(text)
-        await call.answer("Отправил ссылку")
         return
     # Имя приложения — по платформе доступа; для старых доступов без платформы
     # остаётся общее перечисление.
@@ -368,9 +342,9 @@ async def cb_wdtt_my_revoke(call: CallbackQuery, session: AsyncSession) -> None:
 _standalone_label = bypass_issue.standalone_label
 
 
-async def _ask_transport(call: CallbackQuery, state: FSMContext) -> None:
-    await state.set_state(WdttStates.transport)
-    await call.message.edit_text(t.wdtt_ask_transport, reply_markup=wdtt_transport_choice_kb())
+async def _ask_platform(call: CallbackQuery, state: FSMContext) -> None:
+    await state.set_state(WdttStates.platform)
+    await call.message.edit_text(t.wdtt_ask_platform, reply_markup=wdtt_platform_kb())
     await call.answer()
 
 
@@ -384,7 +358,7 @@ async def _ask_device(call: CallbackQuery, state: FSMContext, session: AsyncSess
     devices = await repo.list_devices_for_user(session, user.id, active_only=True)
     if not devices:
         await state.update_data(device_id=None)
-        await _ask_transport(call, state)
+        await _ask_platform(call, state)
         return
     await state.set_state(WdttStates.pick_device)
     await call.message.edit_text(
@@ -489,81 +463,7 @@ async def cb_wdtt_pick_device(call: CallbackQuery, state: FSMContext, session: A
         await call.answer("Устройство недоступно", show_alert=True)
         return
     await state.update_data(device_id=device_id)
-    await _ask_transport(call, state)
-
-
-@router.callback_query(WdttStates.transport, F.data == f"{CB_WDTT}:trans:vk")
-async def cb_wdtt_trans_vk(call: CallbackQuery, state: FSMContext) -> None:
-    await state.update_data(transport="vk")
-    await state.set_state(WdttStates.vk)
-    await call.message.edit_text(t.wdtt_ask_vk, reply_markup=wdtt_vk_choice_kb())
-    await call.answer()
-
-
-@router.callback_query(WdttStates.transport, F.data == f"{CB_WDTT}:trans:yandex")
-async def cb_wdtt_trans_yandex(call: CallbackQuery, state: FSMContext) -> None:
-    await state.update_data(transport="yandex")
-    await state.set_state(WdttStates.yandex_doc)
-    await call.message.edit_text(t.wdtt_ask_ydoc, reply_markup=wdtt_yandex_choice_kb())
-    await call.answer()
-
-
-@router.callback_query(WdttStates.yandex_doc, F.data == f"{CB_WDTT}:ydoc:svc")
-async def cb_wdtt_ydoc_svc(call: CallbackQuery, state: FSMContext) -> None:
-    await state.update_data(yandex_doc=None)
-    await state.set_state(WdttStates.platform)
-    await call.message.edit_text(t.wdtt_ask_platform, reply_markup=wdtt_platform_kb(transport="yandex"))
-    await call.answer()
-
-
-@router.callback_query(WdttStates.yandex_doc, F.data == f"{CB_WDTT}:ydoc:own")
-async def cb_wdtt_ydoc_own(call: CallbackQuery, state: FSMContext) -> None:
-    await call.message.edit_text(t.wdtt_ask_ydoc_link, reply_markup=cancel_only())
-    await call.answer()
-
-
-@router.message(WdttStates.yandex_doc, F.text)
-async def step_wdtt_ydoc_link(message: Message, state: FSMContext) -> None:
-    v = message.text.strip()
-    await state.update_data(yandex_doc=v)
-    await state.set_state(WdttStates.platform)
-    await message.answer(t.wdtt_ask_platform, reply_markup=wdtt_platform_kb(transport="yandex"))
-
-
-def _normalize_vk(raw: str) -> str:
-    v = raw.strip()
-    for p in ("https://", "http://"):
-        if v.startswith(p):
-            v = v[len(p):]
-    return v.strip().strip("/")
-
-
-@router.callback_query(WdttStates.vk, F.data == f"{CB_WDTT}:vk:svc")
-async def cb_wdtt_vk_svc(call: CallbackQuery, state: FSMContext) -> None:
-    await state.update_data(vk_hash=None)  # None → возьмём ссылку сервиса из конфига
-    await state.set_state(WdttStates.platform)
-    await call.message.edit_text(t.wdtt_ask_platform, reply_markup=wdtt_platform_kb(transport="vk"))
-    await call.answer()
-
-
-@router.callback_query(WdttStates.vk, F.data == f"{CB_WDTT}:vk:own")
-async def cb_wdtt_vk_own(call: CallbackQuery, state: FSMContext) -> None:
-    await state.set_state(WdttStates.vk_link)
-    await call.message.edit_text(t.wdtt_ask_vk_link, reply_markup=cancel_only())
-    await call.answer()
-
-
-@router.message(WdttStates.vk_link, F.text)
-async def step_wdtt_vk_link(message: Message, state: FSMContext) -> None:
-    v = _normalize_vk(message.text)
-    if not v or "vk" not in v.lower():
-        await message.answer(
-            "Похоже, это не ссылка на звонок VK. Пришли ещё раз (можно без https):"
-        )
-        return
-    await state.update_data(vk_hash=v)
-    await state.set_state(WdttStates.platform)
-    await message.answer(t.wdtt_ask_platform, reply_markup=wdtt_platform_kb(transport="vk"))
+    await _ask_platform(call, state)
 
 
 @router.callback_query(WdttStates.platform, F.data.startswith(f"{CB_WDTT}:plat:"))
@@ -588,16 +488,11 @@ async def cb_wdtt_platform(call: CallbackQuery, state: FSMContext, session: Asyn
         await call.message.edit_text("Сервер или устройство недоступны.", reply_markup=back_to_menu())
         await call.answer()
         return
-    # Своя VK-ссылка или документ юзера (если выбрал)
-    vk_hashes = data.get("vk_hash")
-    transport = data.get("transport", "vk")
-    yandex_doc = data.get("yandex_doc")
     await call.message.edit_text(t.wdtt_creating)
     try:
         access, link = await bypass_issue.issue(
             session, user,
             server=server, device=device, platform=platform,
-            vk_hashes=vk_hashes, transport=transport, yandex_doc=yandex_doc,
         )
     except bypass_issue.NoCapacity:
         await call.message.edit_text(
@@ -630,25 +525,12 @@ async def cb_wdtt_platform(call: CallbackQuery, state: FSMContext, session: Asyn
     await s3_mirror.sync_user_subscriptions(session, user.id)
 
     labels = await repo.server_labels_map(session)
-    if transport == "yandex":
-        app_name = "Moschata VPN" if platform == "android" else "OpenFlux Desktop"
-        app_url = s3_mirror.get_android_app_url() if platform == "android" else "https://github.com/rasincaredy-cmd/moschata-vpn-android/releases/latest"
-        msg_text = (
-            f"📄 <b>Готово — резервное подключение создано</b>\n"
-            f"<i>{label} · {labels.get(server.id, server.name)}</i>\n\n"
-            f"1️⃣ Поставь приложение <b>{app_name}</b>:\n{app_url}\n\n"
-            f"2️⃣ Ссылка подключения (нажми, чтобы скопировать):\n"
-            f"<code>{link}</code>\n\n"
-            f"3️⃣ В приложении открой вкладку <b>«Профили»</b> → <b>«+»</b> → <b>«Из буфера»</b>.\n\n"
-            f"💡 Подключение работает через защищённый канал Яндекс.Документов (порт 443 TCP/TLS)."
-        )
-    else:
-        app_name = _PLATFORMS[platform][1]
-        msg_text = t.wdtt_created.format(
-            label=label, server=labels.get(server.id, server.name),
-            app=app_name, app_block=_app_block(platform), link=link,
-            import_step=_import_step(platform),
-        )
+    app_name = _PLATFORMS[platform][1]
+    msg_text = t.wdtt_created.format(
+        label=label, server=labels.get(server.id, server.name),
+        app=app_name, app_block=_app_block(platform), link=link,
+        import_step=_import_step(platform),
+    )
     await call.message.edit_text(
         msg_text,
         reply_markup=back_to_menu(),

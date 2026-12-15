@@ -36,16 +36,14 @@ class ServerEditStates(StatesGroup):
     wdtt_limit = State()  # ёмкость обхода: Server.wdtt_max_accesses
     peer_limit = State()  # ёмкость по конфигам: Server.max_peers
     name = State()        # переименование сервера (Блок «Ревизия»)
+    change_ip = State()   # ввод нового IP сервера
+    ssh_cmd = State()     # выполнение bash-команд на сервере
 
 
 class WdttStates(StatesGroup):
-    transport = State()   # выбор транспорта: vk (qWDTT) или yandex (Яндекс.Документы)
     platform = State()
     pick_server = State()
     pick_device = State()
-    vk = State()          # выбор: ссылка сервиса или своя
-    vk_link = State()     # ввод своей VK-ссылки
-    yandex_doc = State()  # ввод ссылки/ID своего Яндекс.Документа
 
 
 class DeviceStates(StatesGroup):

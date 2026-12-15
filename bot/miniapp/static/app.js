@@ -473,7 +473,6 @@ function renderAddBypass(d) {
     return box;
   };
 
-  const vk = h('input', { type: 'text', placeholder: 'vk.com/call/… — можно оставить пустым' });
   const go = h('button', { class: 'btn' }, '⚡ Создать подключение');
   go.addEventListener('click', () => act(go, async () => {
     const res = await api('/bypass', {
@@ -482,7 +481,6 @@ function renderAddBypass(d) {
         location: chosen.location,
         platform: chosen.platform,
         device_id: chosen.device || null,
-        vk: vk.value,
       },
     });
     haptic('medium');
@@ -499,10 +497,6 @@ function renderAddBypass(d) {
       picker([{ id: '', label: 'Отдельно' }].concat(d.devices), 'device', (x) => String(x.id), (x) => x.label),
       h('div', { class: 'note' }, 'Где будешь пользоваться'),
       picker(d.platforms, 'platform', (x) => x.key, (x) => x.name)),
-    h('div', { class: 'card' },
-      h('div', { class: 'note', style: 'margin:0' },
-        'Своя ссылка на звонок VK — если хочешь пользоваться отдельной. Не знаешь, о чём речь, — оставь пустым, подставим нашу.'),
-      vk),
     go,
   ));
 }

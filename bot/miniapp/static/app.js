@@ -382,7 +382,7 @@ async function renderConfig(peerId, location) {
   }));
 
   const linkBtn = h('button', { class: 'btn' }, '🔗 Скопировать ссылку');
-  linkBtn.addEventListener('click', () => copy(cfg.link, 'Ссылка скопирована — вставь её в AmneziaVPN'));
+  linkBtn.addEventListener('click', () => copy(cfg.link, 'Ссылка скопирована — вставь её в Moschata VPN или AmneziaVPN'));
 
   const send = (kind, label) => {
     const b = h('button', { class: 'btn ghost small' }, label);
@@ -398,7 +398,7 @@ async function renderConfig(peerId, location) {
     h('div', { class: 'section-title' }, location),
     h('div', { class: 'card' },
       h('div', { class: 'note', style: 'margin:0' },
-        'Настраиваешь этот же телефон — жми «Скопировать ссылку» и вставь её в AmneziaVPN. ' +
+        'Настраиваешь этот же телефон — жми «Скопировать ссылку» и вставь её в Moschata VPN или AmneziaVPN. ' +
         'Настраиваешь другое устройство — покажи ему QR-код.'),
       linkBtn, qrBtn, img),
     h('div', { class: 'section-title' }, 'Прислать в чат'),

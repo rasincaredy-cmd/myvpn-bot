@@ -32,6 +32,7 @@ from bot.keyboards.inline import (
     sub_devices_pick_kb,
     subscription_kb,
 )
+from bot.loader import bot
 from bot.services import amnezia, bypass_issue, relocate, s3_mirror
 from bot.services.ssh import SSHError
 from bot.states.install import DeviceStates
@@ -232,7 +233,7 @@ async def cb_dev_add(call: CallbackQuery, state: FSMContext, session: AsyncSessi
         await call.answer("Локации сейчас недоступны — попробуй чуть позже.", show_alert=True)
         return
     await state.set_state(DeviceStates.label)
-    await state.update_data(cancel_to="dev")  # отмена → список устройств
+    await state.update_data(cancel_to="dev", ui_msg_id=call.message.message_id)  # отмена → список устройств
     await call.message.edit_text(t.device_ask_label, reply_markup=cancel_only())
     await call.answer()
 
@@ -241,11 +242,15 @@ async def cb_dev_add(call: CallbackQuery, state: FSMContext, session: AsyncSessi
 async def step_device_label(message: Message, state: FSMContext, session: AsyncSession) -> None:
     label = message.text.strip()
     if not is_valid_label(label):
-        await message.answer(
+        await ui.edit_fsm_or_answer(
+            bot, state, message,
             "Такое название не подходит. До 32 символов: буквы, цифры, пробелы, "
-            "дефис или подчёркивание — например, «Телефон мамы». Попробуй ещё раз:"
+            "дефис или подчёркивание — например, «Телефон мамы». Попробуй ещё раз:",
+            reply_markup=cancel_only(),
         )
         return
+    data = await state.get_data()
+    ui_msg_id = data.get("ui_msg_id") if isinstance(data, dict) else None
     await state.clear()
     user = await repo.get_or_create_user(
         session,
@@ -255,20 +260,42 @@ async def step_device_label(message: Message, state: FSMContext, session: AsyncS
     )
     # Повторная проверка лимита/срока (мог измениться, пока вводил метку).
     if not _sub_active(user) or await repo.count_active_devices(session, user.id) >= user.sub_max_devices:
-        await message.answer(
+        await ui.clean_message(message)
+        text_lim = (
             "Не получилось добавить устройство: достигнут лимит по подписке "
-            "или она закончилась. Загляни в «🎫 Подписка».",
-            reply_markup=back_to_menu(),
+            "или она закончилась. Загляни в «🎫 Подписка»."
         )
+        if ui_msg_id:
+            try:
+                await bot.edit_message_text(chat_id=message.chat.id, message_id=ui_msg_id, text=text_lim, reply_markup=back_to_menu())
+                return
+            except Exception:
+                pass
+        await message.answer(text_lim, reply_markup=back_to_menu())
         return
     if not await repo.list_ready_servers(session, for_user=user):
-        await message.answer(
-            "Локации сейчас недоступны — попробуй чуть позже.",
-            reply_markup=back_to_menu(),
-        )
+        await ui.clean_message(message)
+        text_nosrv = "Локации сейчас недоступны — попробуй чуть позже."
+        if ui_msg_id:
+            try:
+                await bot.edit_message_text(chat_id=message.chat.id, message_id=ui_msg_id, text=text_nosrv, reply_markup=back_to_menu())
+                return
+            except Exception:
+                pass
+        await message.answer(text_nosrv, reply_markup=back_to_menu())
         return
 
-    status_msg = await message.answer("⏳ Создаю устройство...")
+    await ui.clean_message(message)
+    status_msg = None
+    if ui_msg_id:
+        try:
+            status_msg = await bot.edit_message_text(
+                chat_id=message.chat.id, message_id=ui_msg_id, text="⏳ Создаю устройство..."
+            )
+        except Exception:
+            status_msg = None
+    if status_msg is None:
+        status_msg = await message.answer("⏳ Создаю устройство...")
     device = await repo.create_device(session, user_id=user.id, label=label)
     try:
         # Устройство = группа конфигов по всем READY-локациям (Блок 8). expires_at=None:
@@ -300,9 +327,6 @@ async def step_device_label(message: Message, state: FSMContext, session: AsyncS
         return
 
     await s3_mirror.sync_user_subscriptions(session, user.id)
-    import contextlib
-    with contextlib.suppress(Exception):
-        await status_msg.delete()
 
     sub_url, info_url, lan_sub_url, is_public = _build_sub_urls(dev_token)
     bypass_note = (
@@ -323,14 +347,15 @@ async def step_device_label(message: Message, state: FSMContext, session: AsyncS
         f"2️⃣ {bypass_note}",
         "3️⃣ Если пользуешься <b>AmneziaVPN</b> (iOS, ПК, роутер) — жми «📥 Конфиг (AmneziaVPN)» ниже.",
     ])
-    await message.answer(
-        "\n".join(msg_lines),
-        reply_markup=device_created_kb(
-            device.id,
-            apk_url=s3_mirror.get_android_app_url(),
-            info_url=info_url,
-        ),
+    kb_created = device_created_kb(
+        device.id,
+        apk_url=s3_mirror.get_android_app_url(),
+        info_url=info_url,
     )
+    if hasattr(status_msg, "edit_text"):
+        await status_msg.edit_text("\n".join(msg_lines), reply_markup=kb_created)
+    else:
+        await message.answer("\n".join(msg_lines), reply_markup=kb_created)
 
 
 @router.callback_query(F.data.startswith(f"{CB_DEVICE}:open:"))
@@ -422,7 +447,8 @@ async def cb_dev_send_one(call: CallbackQuery, session: AsyncSession) -> None:
             show_alert=True,
         )
         return
-    await ask_config_format(call.message.chat.id, session, peer)
+    with ui.edit_context(call.message):
+        await ask_config_format(call.message.chat.id, session, peer)
     await call.answer()
 
 
@@ -443,7 +469,8 @@ async def cb_dev_send(call: CallbackQuery, session: AsyncSession) -> None:
     # Вопрос про формат задаём один раз на устройство: до 10.08.2026 он
     # приходил на каждую локацию, и юзер отвечал на него столько раз,
     # сколько у него конфигов.
-    await ask_config_format_for_device(call.message.chat.id, session, device, peers)
+    with ui.edit_context(call.message):
+        await ask_config_format_for_device(call.message.chat.id, session, device, peers)
     await call.answer()
 
 
@@ -458,7 +485,7 @@ async def cb_dev_rename(call: CallbackQuery, state: FSMContext, session: AsyncSe
         await call.answer("Не найдено", show_alert=True)
         return
     await state.set_state(DeviceStates.rename)
-    await state.update_data(device_id=device_id, cancel_to="dev")
+    await state.update_data(device_id=device_id, cancel_to="dev", ui_msg_id=call.message.message_id)
     await call.message.edit_text(
         "✏️ <b>Переименование устройства</b>\n\n"
         f"Сейчас: <code>{device.label}</code>\n\n"
@@ -473,17 +500,21 @@ async def cb_dev_rename(call: CallbackQuery, state: FSMContext, session: AsyncSe
 async def step_device_rename(message: Message, state: FSMContext, session: AsyncSession) -> None:
     label = message.text.strip()
     if not is_valid_label(label):
-        await message.answer(
+        await ui.edit_fsm_or_answer(
+            bot, state, message,
             "Такое название не подходит. До 32 символов: буквы, цифры, пробелы, "
-            "дефис или подчёркивание. Попробуй ещё раз:"
+            "дефис или подчёркивание. Попробуй ещё раз:",
+            reply_markup=cancel_only(),
         )
         return
     data = await state.get_data()
-    await state.clear()
     device = await repo.get_device(session, data["device_id"])
     user = await repo.get_user_by_tg_id(session, message.from_user.id)
     if device is None or user is None or device.user_id != user.id:
-        await message.answer("Устройство не найдено.", reply_markup=back_to_menu())
+        await ui.edit_fsm_or_answer(
+            bot, state, message, "Устройство не найдено.", reply_markup=back_to_menu(), clear_ui=True
+        )
+        await state.clear()
         return
     old = device.label
     device.label = label
@@ -499,12 +530,15 @@ async def step_device_rename(message: Message, state: FSMContext, session: Async
     from aiogram.utils.keyboard import InlineKeyboardBuilder as IKB
     kb = IKB()
     kb.button(text="‹ Устройство", callback_data=f"{CB_DEVICE}:open:{device.id}")
-    await message.answer(
-        f"✅ Устройство теперь называется <b>{label}</b>.\n"
+    await ui.edit_fsm_or_answer(
+        bot, state, message,
+        f"✅ Устройство теперь называется <b>{ui.safe(label)}</b>.\n"
         "<i>Конфиги на твоих устройствах перенастраивать не нужно — название "
         "меняется только в боте.</i>",
         reply_markup=kb.as_markup(),
+        clear_ui=True,
     )
+    await state.clear()
 
 
 @router.callback_query(F.data.startswith(f"{CB_DEVICE}:revoke:"))
@@ -739,7 +773,7 @@ async def cb_dev_bypass(call: CallbackQuery, session: AsyncSession) -> None:
     await call.answer("Подключаю…")
     ok = await _auto_issue_bypass_for_device(session, user, device)
     if not ok:
-        await call.message.answer(
+        await call.message.edit_text(
             "⚠️ Не получилось создать резервное подключение — попробуй ещё раз чуть позже.",
             reply_markup=back_to_menu(),
         )

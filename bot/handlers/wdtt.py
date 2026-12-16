@@ -227,19 +227,20 @@ async def cb_wdtt_my_link(call: CallbackQuery, session: AsyncSession) -> None:
     # остаётся общее перечисление.
     app = _PLATFORMS.get(access.platform, ("", "", None))[1] if access.platform else ""
     app_line = (
-        f"Импортируй её в приложение резервного подключения — <b>{app}</b>." if app
-        else "Импортируй её в приложение резервного подключения (qWDTT — Android, VK Turn Proxy — iOS, PWDTT — ПК)."
+        f"Импортируй её в приложение — <b>{app}</b>." if app
+        else "Импортируй её в приложение (Moschata VPN — Android, VK Turn Proxy — iOS, PWDTT — ПК)."
     )
-    # Адрес подставляем из карточки сервера, а не из того, что записано в
-    # ссылке: после смены IP у хостера в базе лежит мёртвый адрес, и юзер
-    # получил бы ссылку, которая никуда не ведёт.
-    await call.message.answer(
+    from aiogram.utils.keyboard import InlineKeyboardBuilder
+    kb = InlineKeyboardBuilder()
+    kb.button(text="‹ К подключению", callback_data=f"{CB_WDTT}:myopen:{access.id}")
+    await call.message.edit_text(
         t.wdtt_link.format(
             link=await _link_for(session, access), app_line=app_line,
             import_hint=_import_hint(access.platform),
-        )
+        ),
+        reply_markup=kb.as_markup(),
     )
-    await call.answer("Отправил ссылку")
+    await call.answer()
 
 
 async def _unbind_access(
@@ -308,10 +309,13 @@ async def cb_wdtt_my_unbind(call: CallbackQuery, session: AsyncSession) -> None:
     if access.status != PeerStatus.ACTIVE:
         await call.answer("Доступ отозван", show_alert=True)
         return
-    await call.answer("Отвязываю…")
     was_bound = await _unbind_access(session, access, actor_tg_id=user.tg_id)
     await session.commit()
-    await call.message.answer(_unbind_result_text(was_bound))
+    from aiogram.utils.keyboard import InlineKeyboardBuilder
+    kb = InlineKeyboardBuilder()
+    kb.button(text="‹ К подключению", callback_data=f"{CB_WDTT}:myopen:{access.id}")
+    await call.message.edit_text(_unbind_result_text(was_bound), reply_markup=kb.as_markup())
+    await call.answer("Готово")
 
 
 @router.callback_query(F.data.startswith(f"{CB_WDTT}:myrevoke:"))

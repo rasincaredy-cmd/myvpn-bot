@@ -265,7 +265,7 @@ async def _ask_custom_amount(
     """Своя сумма — общий экран для обоих способов. Способ едет в state: без
     него ввод «300» после выбора звёзд молча выставил бы счёт в @CryptoBot."""
     await state.set_state(BalanceStates.custom_amount)
-    await state.update_data(cancel_to="bal", method=method)
+    await state.update_data(cancel_to="bal", method=method, ui_msg_id=call.message.message_id)
     await call.message.edit_text(
         f"✏️ Введи сумму пополнения в рублях "
         f"({_CUSTOM_MIN_RUB}–{_CUSTOM_MAX_RUB}):",
@@ -280,20 +280,44 @@ async def step_bal_custom_amount(
 ) -> None:
     raw = message.text.strip().replace("₽", "").strip()
     if not raw.isdigit() or not (_CUSTOM_MIN_RUB <= int(raw) <= _CUSTOM_MAX_RUB):
-        await message.answer(
-            f"Сумма — целое число {_CUSTOM_MIN_RUB}–{_CUSTOM_MAX_RUB} ₽. Ещё раз:"
+        await ui.edit_fsm_or_answer(
+            bot, state, message,
+            f"Сумма — целое число {_CUSTOM_MIN_RUB}–{_CUSTOM_MAX_RUB} ₽. Ещё раз:",
+            reply_markup=cancel_only(),
         )
         return
-    method = (await state.get_data()).get("method", "cryptobot")
+    data = await state.get_data()
+    method = data.get("method", "cryptobot")
+    ui_msg_id = data.get("ui_msg_id") if isinstance(data, dict) else None
     await state.clear()
+    await ui.clean_message(message)
     user = await _get_user(session, message)
+
+    async def _send_or_edit(text: str, reply_markup=None):
+        if ui_msg_id and method != "stars":
+            try:
+                return await bot.edit_message_text(
+                    chat_id=message.chat.id,
+                    message_id=ui_msg_id,
+                    text=text,
+                    reply_markup=reply_markup,
+                )
+            except Exception:
+                pass
+        return await message.answer(text, reply_markup=reply_markup)
+
     if method == "stars":
+        if ui_msg_id:
+            try:
+                await bot.delete_message(chat_id=message.chat.id, message_id=ui_msg_id)
+            except Exception:
+                pass
         await send_star_invoice(message, user, int(raw) * 100)
         return
     if method == "platega":
-        await _create_and_show_platega(message.answer, session, user, int(raw) * 100)
+        await _create_and_show_platega(_send_or_edit, session, user, int(raw) * 100)
         return
-    await _create_and_show_invoice(message.answer, session, user, int(raw) * 100)
+    await _create_and_show_invoice(_send_or_edit, session, user, int(raw) * 100)
 
 
 @router.callback_query(F.data == f"{CB_BAL}:starx")
@@ -721,7 +745,9 @@ async def cb_bal_ref_edit(call: CallbackQuery, state: FSMContext) -> None:
     await state.set_state(BalanceStates.ref_code)
     # Откуда пришли, помним в FSM: после сохранения имени человек должен
     # вернуться туда же, а у экрана «готово» своего callback_data уже нет.
-    await state.update_data(cancel_to="ref", ref_origin=origin_of(call.data))
+    await state.update_data(
+        cancel_to="ref", ref_origin=origin_of(call.data), ui_msg_id=call.message.message_id
+    )
     await call.message.edit_text(
         ui.screen(
             ui.title("✏️", "Своё имя в ссылке"),
@@ -745,27 +771,33 @@ async def step_ref_code(message: Message, state: FSMContext, session: AsyncSessi
     user = await _get_user(session, message)
     result = await referral.set_code(session, user, message.text)
     if result == "invalid":
-        await message.answer(
+        await ui.edit_fsm_or_answer(
+            bot, state, message,
             "Так не подойдёт. Нужна латиница, цифры или подчёркивание, от 3 до "
-            "32 символов, первым символом — буква. Попробуй ещё раз:"
+            "32 символов, первым символом — буква. Попробуй ещё раз:",
+            reply_markup=cancel_only(),
         )
         return
     if result == "taken":
-        await message.answer(
-            "Это имя уже занято. Придумай другое — например, добавь цифру:"
+        await ui.edit_fsm_or_answer(
+            bot, state, message,
+            "Это имя уже занято. Придумай другое — например, добавь цифру:",
+            reply_markup=cancel_only(),
         )
         return
-    await state.clear()
     await session.commit()
     link = f"https://t.me/{await _get_bot_username()}?start=ref_{user.ref_code}"
-    await message.answer(
+    await ui.edit_fsm_or_answer(
+        bot, state, message,
         ui.screen(
             ui.title("✅", "Готово"),
             lead="Теперь твоя ссылка выглядит так:",
             note=f"<code>{link}</code>",
         ),
         reply_markup=referral_kb(origin),
+        clear_ui=True,
     )
+    await state.clear()
 
 
 # ── Продление / покупка подписки ─────────────────────────────────────────────

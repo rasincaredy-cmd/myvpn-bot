@@ -7,7 +7,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from bot.keyboards.inline.prefixes import CB_BAL, CB_CFG, CB_DEVICE, CB_MENU, CB_SUB, CB_WDTT
 
 
-def config_format_kb(peer_id: int) -> InlineKeyboardMarkup:
+def config_format_kb(peer_id: int, device_id: int | None = None) -> InlineKeyboardMarkup:
     """Чем прислать конфиг. Файл первой кнопкой — он нужен чаще всего и
     работает на любой платформе; QR и ссылка закрывают частные случаи
     (другое устройство рядом / этот же телефон)."""
@@ -15,7 +15,15 @@ def config_format_kb(peer_id: int) -> InlineKeyboardMarkup:
     kb.button(text="📄 Файлом",    callback_data=f"{CB_CFG}:file:{peer_id}")
     kb.button(text="📱 QR-кодом",  callback_data=f"{CB_CFG}:qr:{peer_id}")
     kb.button(text="🔗 Ссылкой",   callback_data=f"{CB_CFG}:link:{peer_id}")
-    kb.adjust(1)
+    sizes = [1, 1, 1]
+    if device_id is not None:
+        kb.button(text="‹ Устройство", callback_data=f"{CB_DEVICE}:open:{device_id}")
+        kb.button(text="‹ Меню",       callback_data=f"{CB_MENU}:open")
+        sizes.append(2)
+    else:
+        kb.button(text="‹ Меню", callback_data=f"{CB_MENU}:open")
+        sizes.append(1)
+    kb.adjust(*sizes)
     return kb.as_markup()
 
 
@@ -27,7 +35,9 @@ def config_format_device_kb(device_id: int) -> InlineKeyboardMarkup:
     kb.button(text="📄 Файлами",   callback_data=f"{CB_CFG}:file:dev:{device_id}")
     kb.button(text="📱 QR-кодами", callback_data=f"{CB_CFG}:qr:dev:{device_id}")
     kb.button(text="🔗 Ссылками",  callback_data=f"{CB_CFG}:link:dev:{device_id}")
-    kb.adjust(1)
+    kb.button(text="‹ Устройство", callback_data=f"{CB_DEVICE}:open:{device_id}")
+    kb.button(text="‹ Меню",       callback_data=f"{CB_MENU}:open")
+    kb.adjust(1, 1, 1, 2)
     return kb.as_markup()
 
 

@@ -29,9 +29,24 @@ from bot.loader import bot
 from bot.services import amnezia
 from bot.services.crypto import decrypt
 from bot.services.qrgen import conf_to_qr_png
-from bot.texts import t
+from bot.texts import t, ui
 
 router = Router(name="config_delivery")
+
+
+def _delivery_back_kb(device_id: int | None = None):
+    from aiogram.utils.keyboard import InlineKeyboardBuilder
+    from bot.keyboards.inline import CB_DEVICE, CB_MENU
+
+    kb = InlineKeyboardBuilder()
+    if device_id is not None:
+        kb.button(text="‹ Устройство", callback_data=f"{CB_DEVICE}:open:{device_id}")
+        kb.button(text="‹ Меню", callback_data=f"{CB_MENU}:open")
+        kb.adjust(2)
+    else:
+        kb.button(text="‹ Меню", callback_data=f"{CB_MENU}:open")
+        kb.adjust(1)
+    return kb.as_markup()
 
 
 async def build_conf_for_peer(
@@ -88,15 +103,19 @@ async def ask_config_format(
 
     server = await repo.get_server(session, peer.server_id)
     where = config_display_base(server) if server else "?"
-    await bot.send_message(
-        chat_id,
-        f"📦 <b>Конфиг «{peer.label}» · {where}</b>\n\n"
+    text = (
+        f"📦 <b>Конфиг «{ui.safe(peer.label)}» · {ui.safe(where)}</b>\n\n"
         "Как тебе его прислать?\n\n"
-        "📄 <b>Файлом</b> — универсально: открой файл в AmneziaVPN.\n"
+        "📄 <b>Файлом</b> — универсально: для <b>AmneziaVPN</b> и др.\n"
         "📱 <b>QR-кодом</b> — если настраиваешь <b>другое</b> устройство.\n"
-        "🔗 <b>Ссылкой</b> — если настраиваешь <b>этот же</b> телефон.",
-        reply_markup=config_format_kb(peer.id),
+        "🔗 <b>Ссылкой</b> — если настраиваешь <b>этот же</b> телефон."
     )
+    markup = config_format_kb(peer.id, device_id=peer.device_id)
+    edit_msg = ui.consume_edit_target()
+    if edit_msg is not None and hasattr(edit_msg, "edit_text"):
+        await edit_msg.edit_text(text, reply_markup=markup)
+        return
+    await bot.send_message(chat_id, text, reply_markup=markup)
 
 
 async def ask_config_format_for_device(
@@ -114,18 +133,21 @@ async def ask_config_format_for_device(
         server = await repo.get_server(session, peer.server_id)
         where.append(config_display_base(server) if server else "?")
 
-    await bot.send_message(
-        chat_id,
-        f"📦 <b>Конфиги «{device.label}»</b> — {len(peers)} шт.\n"
-        f"<i>{', '.join(where)}</i>\n\n"
+    text = (
+        f"📦 <b>Конфиги «{ui.safe(device.label)}»</b> — {len(peers)} шт.\n"
+        f"<i>{ui.safe(', '.join(where))}</i>\n\n"
         "Как их прислать?\n\n"
-        "📄 <b>Файлами</b> — универсально: открой каждый в AmneziaVPN.\n"
+        "📄 <b>Файлами</b> — универсально: открой каждый в приложении.\n"
         "📱 <b>QR-кодами</b> — если настраиваешь <b>другое</b> устройство.\n"
         "🔗 <b>Ссылками</b> — если настраиваешь <b>этот же</b> телефон.\n\n"
-        "Одной ссылкой сразу все локации не передать — приложение "
-        "принимает по одному серверу за раз.",
-        reply_markup=config_format_device_kb(device.id),
+        "Для Android лучше <b>Moschata VPN</b> (подписка в 1 клик)."
     )
+    markup = config_format_device_kb(device.id)
+    edit_msg = ui.consume_edit_target()
+    if edit_msg is not None and hasattr(edit_msg, "edit_text"):
+        await edit_msg.edit_text(text, reply_markup=markup)
+        return
+    await bot.send_message(chat_id, text, reply_markup=markup)
 
 
 # Telegram не принимает в одном альбоме больше десяти вложений.
@@ -223,6 +245,7 @@ async def cb_config_format_device(call: CallbackQuery, session: AsyncSession) ->
 
     from bot.handlers.configs import config_display_base, make_vpn_link
 
+    back_kb = _delivery_back_kb(device.id)
     if kind == "link":
         blocks = []
         for server, peer, conf in built:
@@ -230,13 +253,20 @@ async def cb_config_format_device(call: CallbackQuery, session: AsyncSession) ->
             blocks.append(f"<b>{config_display_base(server)}</b>\n<code>{link}</code>")
         # Разбиваем по лимиту: одна ссылка ~960 символов, и с четвёртой локации
         # всё это в одно сообщение уже не влезало.
-        for text in pack_link_messages(
+        pages = pack_link_messages(
             blocks,
             "🔗 <b>Ссылки на твои конфиги</b>",
             "Нажми на ссылку — она скопируется. В AmneziaVPN жми «＋» и вставь.",
-        ):
-            await bot.send_message(chat_id, text)
-        await call.answer("Отправил")
+        )
+        if len(pages) == 1 and hasattr(call.message, "edit_text"):
+            await call.message.edit_text(pages[0], reply_markup=back_kb)
+        else:
+            await ui.clean_message(call.message)
+            for i, text in enumerate(pages):
+                await bot.send_message(
+                    chat_id, text, reply_markup=back_kb if i == len(pages) - 1 else None
+                )
+        await call.answer("Готово")
         return
 
     media = []
@@ -260,26 +290,28 @@ async def cb_config_format_device(call: CallbackQuery, session: AsyncSession) ->
                 )
             )
 
-    # Альбом из одного вложения Telegram не принимает — такой шлём как обычно.
+    await ui.clean_message(call.message)
+
+    # Альбом из одного вложения Telegram не принимает — такой шлём как обычно с кнопками.
     if len(media) == 1:
         single = media[0]
         if kind == "qr":
-            await bot.send_photo(chat_id, photo=single.media, caption=single.caption)
+            await bot.send_photo(chat_id, photo=single.media, caption=single.caption, reply_markup=back_kb)
         else:
             await bot.send_document(
-                chat_id, document=single.media, caption=single.caption
+                chat_id, document=single.media, caption=single.caption, reply_markup=back_kb
             )
     else:
         for group in _chunks(media, _ALBUM_LIMIT):
             await bot.send_media_group(chat_id, media=group)
 
-    hint = (
-        "📱 Открой AmneziaVPN на <b>другом</b> устройстве → «＋» → "
-        "«Сканировать QR-код»."
-        if kind == "qr"
-        else "📄 Открой AmneziaVPN → «＋» → выбери файл нужной локации."
-    )
-    await bot.send_message(chat_id, hint)
+        hint = (
+            "📱 Открой AmneziaVPN на <b>другом</b> устройстве → «＋» → "
+            "«Сканировать QR-код»."
+            if kind == "qr"
+            else "📄 Открой AmneziaVPN → «＋» → выбери файл нужной локации."
+        )
+        await bot.send_message(chat_id, hint, reply_markup=back_kb)
     await call.answer("Отправил")
 
 
@@ -316,7 +348,9 @@ async def cb_config_format(call: CallbackQuery, session: AsyncSession) -> None:
     server, conf = built
     chat_id = call.message.chat.id
 
+    back_kb = _delivery_back_kb(peer.device_id)
     if kind == "file":
+        await ui.clean_message(call.message)
         filename = conf_filename(server, peer.label)
         await bot.send_document(
             chat_id,
@@ -325,8 +359,10 @@ async def cb_config_format(call: CallbackQuery, session: AsyncSession) -> None:
                 f"📄 <code>{filename}</code> — файл с настройками VPN. "
                 "Открой AmneziaVPN → «＋» → выбери этот файл."
             ),
+            reply_markup=back_kb,
         )
     elif kind == "qr":
+        await ui.clean_message(call.message)
         await bot.send_photo(
             chat_id,
             photo=BufferedInputFile(
@@ -337,11 +373,16 @@ async def cb_config_format(call: CallbackQuery, session: AsyncSession) -> None:
                 "«Сканировать QR-код» и наведи камеру на этот экран.\n"
                 "<i>Настраиваешь этот же телефон? Возьми «🔗 Ссылкой».</i>"
             ),
+            reply_markup=back_kb,
         )
     else:
         from bot.handlers.configs import make_vpn_link
 
         link = await make_vpn_link(session, server, peer.label, conf)
-        await bot.send_message(chat_id, t.vpn_link_msg.format(link=link))
+        text = t.vpn_link_msg.format(link=link)
+        if hasattr(call.message, "edit_text"):
+            await call.message.edit_text(text, reply_markup=back_kb)
+        else:
+            await bot.send_message(chat_id, text, reply_markup=back_kb)
 
-    await call.answer("Отправил")
+    await call.answer("Готово")

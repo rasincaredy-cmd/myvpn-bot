@@ -20,7 +20,6 @@ from bot.keyboards.inline import (
     main_menu,
     more_menu,
     notify_settings_kb,
-    onboarding_hint_kb,
     server_card,
 )
 from bot.texts import t, ui
@@ -77,10 +76,8 @@ async def build_menu_state(session: AsyncSession, user) -> MenuState:
 async def send_start_screens(
     message: Message, user, *, is_new: bool, session: AsyncSession
 ) -> None:
-    """Главное меню + подсказка новичку. Вызывается и из /start, и после
-    нажатия «Согласен» на экране условий."""
-    await _send_main_menu(message, user.is_admin, await build_menu_state(session, user))
-    await _send_onboarding_hint(message, is_new=is_new, is_admin=user.is_admin)
+    """Главное меню (/start и после «Согласен») одним чистым сообщением."""
+    await _send_main_menu(message, user.is_admin, await build_menu_state(session, user), is_new=is_new)
 
 
 
@@ -146,17 +143,8 @@ async def cmd_start(
     await send_start_screens(message, user, is_new=not existed, session=session)
 
 
-async def _send_onboarding_hint(message: Message, *, is_new: bool, is_admin: bool) -> None:
-    """Второе сообщение сразу после ПЕРВОГО /start: триал выдаётся молча, и без
-    наводки юзер не знает, что дальше. Кнопка ведёт прямо к добавлению устройства.
-    Повторные /start (existed=True) подсказку не шлют — не спамим."""
-    if not is_new or is_admin:
-        return
-    await message.answer(t.onboarding_hint, reply_markup=onboarding_hint_kb())
-
-
 async def _send_main_menu(
-    message: Message, is_admin: bool, state: MenuState
+    message: Message, is_admin: bool, state: MenuState, *, is_new: bool = False
 ) -> None:
     if is_admin:
         text = t.start_admin.format(name=ui.safe(message.from_user.full_name) or "друг")
@@ -175,6 +163,8 @@ async def _send_main_menu(
             # «от 120», когда есть тариф за 90.
             base_price=fmt_rub(monthly_price_kopeks(1, 0)),
         )
+        if is_new:
+            text += f"\n\n👇 {t.onboarding_hint}"
     await message.answer(text, reply_markup=main_menu(is_admin, state))
 
 
@@ -190,6 +180,7 @@ async def cb_nop(call: CallbackQuery) -> None:
 @router.message(Command("menu"))
 async def cmd_menu(message: Message, session: AsyncSession, state: FSMContext) -> None:
     await state.clear()
+    await ui.clean_message(message)
     user = await repo.get_or_create_user(
         session,
         tg_id=message.from_user.id,
@@ -342,6 +333,7 @@ async def cmd_help(event: Message | CallbackQuery) -> None:
         await event.message.edit_text(text, reply_markup=support_intro_kb())
         await event.answer()
     else:
+        await ui.clean_message(event)
         await event.answer(text, reply_markup=support_intro_kb())
 
 

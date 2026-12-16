@@ -23,9 +23,77 @@
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
 from typing import Iterable
 
 from aiogram.utils.text_decorations import html_decoration as _html
+
+_pending_edit_msg: contextvars.ContextVar[object | None] = contextvars.ContextVar(
+    "_pending_edit_msg", default=None
+)
+
+
+@contextlib.contextmanager
+def edit_context(message: object | None):
+    """Передаёт текущее сообщение карточки внутрь хендлера выдачи, чтобы тот
+    отредактировал его на месте вместо отправки дубля, не ломая сигнатуры."""
+    token = _pending_edit_msg.set(message)
+    try:
+        yield
+    finally:
+        _pending_edit_msg.reset(token)
+
+
+def consume_edit_target() -> object | None:
+    msg = _pending_edit_msg.get()
+    if msg is not None:
+        _pending_edit_msg.set(None)
+    return msg
+
+
+async def clean_message(msg: object | None) -> None:
+    """Мягко удаляет временное сообщение пользователя или старое меню."""
+    if msg is None or not hasattr(msg, "delete"):
+        return
+    with contextlib.suppress(Exception):
+        await msg.delete()
+
+
+async def edit_fsm_or_answer(
+    bot,
+    state,
+    message,
+    text: str,
+    *,
+    reply_markup=None,
+    clear_ui: bool = False,
+):
+    """Для шагов текстового ввода: убирает сообщение юзера и обновляет живой
+    экран бота на месте (либо отправляет новый, если редактирование недоступно)."""
+    await clean_message(message)
+    data = await state.get_data() if state is not None else {}
+    ui_msg_id = data.get("ui_msg_id") if isinstance(data, dict) else None
+    if ui_msg_id and bot is not None and getattr(message, "chat", None) is not None:
+        try:
+            edited = await bot.edit_message_text(
+                chat_id=message.chat.id,
+                message_id=ui_msg_id,
+                text=text,
+                reply_markup=reply_markup,
+            )
+            if clear_ui and state is not None:
+                await state.update_data(ui_msg_id=None)
+            return edited
+        except Exception as exc:
+            if "message is not modified" in str(exc).lower():
+                return None
+    sent = await message.answer(text, reply_markup=reply_markup)
+    if state is not None and not clear_ui:
+        msg_id = getattr(sent, "message_id", None)
+        if msg_id:
+            await state.update_data(ui_msg_id=msg_id)
+    return sent
 
 # Больше пяти фактов — это уже простыня. Ограничение намеренно жёсткое: если
 # новый экран в него не влезает, значит он делает два дела и его надо делить.

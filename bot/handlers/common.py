@@ -16,13 +16,14 @@ from bot.keyboards.inline import (
     CB_MENU,
     CB_NOP,
     back_to_menu,
+    howto_kb,
     MenuState,
     main_menu,
     more_menu,
     notify_settings_kb,
-    onboarding_hint_kb,
     server_card,
 )
+from bot.services import s3_mirror
 from bot.texts import t, ui
 
 router = Router(name="common")
@@ -74,13 +75,89 @@ async def build_menu_state(session: AsyncSession, user) -> MenuState:
     )
 
 
+async def build_home_text(
+    session: AsyncSession,
+    user,
+    *,
+    is_start: bool = False,
+    is_new: bool = False,
+    display_name: str | None = None,
+) -> str:
+    """Единый компактный экран главного меню со сводкой подписки, устройств и баланса."""
+    from bot.config import settings
+    from bot.handlers.devices import _sub_active
+    from bot.services.pricing import fmt_rub, monthly_price_kopeks
+
+    name = ui.safe(display_name or user.full_name) or "друг"
+    if user.is_admin and is_start:
+        return t.start_admin.format(name=name)
+
+    used_dev = await repo.count_active_devices(session, user.id)
+    used_byp = await repo.count_active_wdtt_for_user(session, user.id)
+    sub_active = _sub_active(user)
+
+    expires = user.sub_expires_at
+    if expires is None:
+        sub_val = "бессрочно"
+    else:
+        if expires.tzinfo is None:
+            expires = expires.replace(tzinfo=timezone.utc)
+        now = datetime.now(timezone.utc)
+        if expires <= now:
+            sub_val = "не активна"
+        else:
+            days = max(1, int(((expires - now).total_seconds() + 1) // 86400))
+            sub_val = f"активна · {days} дн."
+
+    facts = [
+        ui.fact("🎫", "Подписка", sub_val),
+        ui.fact("📱", "Устройства", f"{used_dev} из {user.sub_max_devices}"),
+        ui.fact("⚡", "Резервные", f"{used_byp} из {user.sub_max_bypass}"),
+        ui.fact("💰", "Баланс", fmt_rub(user.balance_kopeks)),
+    ]
+
+    lead: str | None = None
+    note: str | None = None
+    help_txt: str | None = None
+
+    if is_start:
+        head = f"👋 <b>Привет, {name}!</b>"
+        if is_new or (user.is_trial and sub_active and used_dev == 0):
+            base_price = fmt_rub(monthly_price_kopeks(1, 0))
+            lead = (
+                f"Пробный период открыт — <b>{settings.trial_days} дн.</b> "
+                f"бесплатно, дальше от <b>{base_price}/мес</b>."
+            )
+            help_txt = ui.help_block("💡 Что тут есть", t.start_help_block)
+    else:
+        head = t.menu_title
+
+    if sub_active and used_dev == 0:
+        note = "Нажми «🚀 Подключить устройство» ниже — через пару минут VPN заработает."
+    elif not sub_active:
+        note = "Продли подписку, чтобы вернуть доступ на всех устройствах."
+
+    return ui.screen(head, lead=lead, facts=facts, note=note, help=help_txt)
+
+
 async def send_start_screens(
-    message: Message, user, *, is_new: bool, session: AsyncSession
+    message: Message,
+    user,
+    *,
+    is_new: bool,
+    session: AsyncSession,
+    display_name: str | None = None,
 ) -> None:
-    """Главное меню + подсказка новичку. Вызывается и из /start, и после
-    нажатия «Согласен» на экране условий."""
-    await _send_main_menu(message, user.is_admin, await build_menu_state(session, user))
-    await _send_onboarding_hint(message, is_new=is_new, is_admin=user.is_admin)
+    """Единый живой хаб при /start или после согласия с условиями (без 2-го спам-сообщения)."""
+    menu_state = await build_menu_state(session, user)
+    text = await build_home_text(
+        session,
+        user,
+        is_start=True,
+        is_new=is_new,
+        display_name=display_name or user.full_name,
+    )
+    await _send_main_menu(message, user.is_admin, menu_state, text_override=text)
 
 
 
@@ -146,18 +223,21 @@ async def cmd_start(
     await send_start_screens(message, user, is_new=not existed, session=session)
 
 
-async def _send_onboarding_hint(message: Message, *, is_new: bool, is_admin: bool) -> None:
-    """Второе сообщение сразу после ПЕРВОГО /start: триал выдаётся молча, и без
-    наводки юзер не знает, что дальше. Кнопка ведёт прямо к добавлению устройства.
-    Повторные /start (existed=True) подсказку не шлют — не спамим."""
-    if not is_new or is_admin:
-        return
-    await message.answer(t.onboarding_hint, reply_markup=onboarding_hint_kb())
-
-
 async def _send_main_menu(
-    message: Message, is_admin: bool, state: MenuState
+    message: Message,
+    is_admin: bool,
+    state: MenuState,
+    *,
+    text_override: str | None = None,
 ) -> None:
+    if text_override is not None:
+        await ui.send_live_screen(
+            message,
+            text_override,
+            reply_markup=main_menu(is_admin, state),
+            delete_previous=True,
+        )
+        return
     if is_admin:
         text = t.start_admin.format(name=ui.safe(message.from_user.full_name) or "друг")
     else:
@@ -196,9 +276,13 @@ async def cmd_menu(message: Message, session: AsyncSession, state: FSMContext) -
         username=message.from_user.username,
         full_name=message.from_user.full_name,
     )
-    await message.answer(
-        f"{t.menu_title}\n\n{build_sub_status_line(user)}",
+    text = await build_home_text(session, user, display_name=message.from_user.full_name)
+    await ui.send_live_screen(
+        message,
+        text,
         reply_markup=main_menu(user.is_admin, await build_menu_state(session, user)),
+        delete_previous=True,
+        delete_trigger=True,
     )
 
 
@@ -211,8 +295,10 @@ async def cb_menu_open(call: CallbackQuery, session: AsyncSession, state: FSMCon
         username=call.from_user.username,
         full_name=call.from_user.full_name,
     )
-    await call.message.edit_text(
-        f"{t.menu_title}\n\n{build_sub_status_line(user)}",
+    text = await build_home_text(session, user, display_name=call.from_user.full_name)
+    await ui.edit_or_replace(
+        call,
+        text,
         reply_markup=main_menu(user.is_admin, await build_menu_state(session, user)),
     )
     await call.answer()
@@ -220,26 +306,21 @@ async def cb_menu_open(call: CallbackQuery, session: AsyncSession, state: FSMCon
 
 @router.callback_query(F.data == f"{CB_MENU}:more")
 async def cb_menu_more(call: CallbackQuery) -> None:
-    """Раздел «Ещё»: настройки, витрина и документы.
-
-    Своего содержимого у экрана нет — только навигация, поэтому текст короткий
-    и не пытается пересказать то, что написано на кнопках.
-    """
-    await call.message.edit_text(t.more_title, reply_markup=more_menu())
+    """Раздел «Ещё»: настройки, витрина и документы."""
+    await ui.edit_or_replace(call, t.more_title, reply_markup=more_menu())
     await call.answer()
 
 
 @router.callback_query(F.data.in_({f"{CB_MENU}:locations", f"{CB_MENU}:locations:more"}))
 async def cb_menu_locations(call: CallbackQuery, session: AsyncSession) -> None:
-    # Реальные локации сервиса из БД (Блок 8): готовые серверы = доступные страны.
-    # Приватные серверы в витрине видят только админы и «друзья».
     user = await repo.get_or_create_user(
         session,
         tg_id=call.from_user.id,
         username=call.from_user.username,
         full_name=call.from_user.full_name,
     )
-    await call.message.edit_text(
+    await ui.edit_or_replace(
+        call,
         await build_locations_text(session, user),
         reply_markup=back_to_menu(origin_of(call.data)),
     )
@@ -315,16 +396,40 @@ async def cb_menu_notify_toggle(call: CallbackQuery, session: AsyncSession) -> N
     await call.answer("Готово")
 
 
-@router.callback_query(F.data == f"{CB_MENU}:howto")
+@router.callback_query(F.data.in_({f"{CB_MENU}:howto", f"{CB_MENU}:howto:more"}))
 async def cb_menu_howto(call: CallbackQuery) -> None:
-    """Справка «как подключить» — отдельным экраном, а не стеной в сообщении.
+    """Справка «как подключить» с выбором платформы (Android / iPhone / ПК)."""
+    origin = origin_of(call.data)
+    await ui.edit_or_replace(
+        call,
+        t.howto_intro,
+        reply_markup=howto_kb(origin),
+    )
+    await call.answer()
 
-    Один текст на все места, где он нужен: сообщение о созданном устройстве,
-    экран поддержки, письмо застрявшему. Раньше это были три копии.
-    """
-    from bot.keyboards.inline import howto_kb
 
-    await call.message.edit_text(t.howto, reply_markup=howto_kb())
+@router.callback_query(
+    F.data.regexp(rf"^{CB_MENU}:howto:(android|ios|pc)(:more)?$")
+)
+async def cb_menu_howto_platform(call: CallbackQuery) -> None:
+    """Показывает инструкцию только для выбранной платформы."""
+    from bot.texts.ru import IOS_INSTALL
+
+    parts = (call.data or "").split(":")
+    platform = parts[2]
+    origin = origin_of(call.data)
+    android_url = s3_mirror.get_android_app_url()
+    if platform == "android":
+        text = t.howto_android
+    elif platform == "ios":
+        text = t.howto_ios.format(ios_install=IOS_INSTALL.strip())
+    else:
+        text = t.howto_pc
+    await ui.edit_or_replace(
+        call,
+        text,
+        reply_markup=howto_kb(origin, android_url=android_url, active_platform=platform),
+    )
     await call.answer()
 
 
@@ -339,10 +444,12 @@ async def cmd_help(event: Message | CallbackQuery) -> None:
     )
     text = t.help_text.format(contact_block=contact_block)
     if isinstance(event, CallbackQuery):
-        await event.message.edit_text(text, reply_markup=support_intro_kb())
+        await ui.edit_or_replace(event, text, reply_markup=support_intro_kb())
         await event.answer()
     else:
-        await event.answer(text, reply_markup=support_intro_kb())
+        await ui.send_live_screen(
+            event, text, reply_markup=support_intro_kb(), delete_trigger=True
+        )
 
 
 # --- /exit, /cancel — отмена любого состояния --------------------------------
@@ -350,8 +457,9 @@ async def cmd_help(event: Message | CallbackQuery) -> None:
 @router.message(Command("exit", "cancel"))
 async def cmd_exit(message: Message, state: FSMContext, session: AsyncSession) -> None:
     current = await state.get_state()
-    await state.clear()
     if current is None:
+        await state.clear()
+        await ui.delete_message_safe(message)
         await message.answer(t.nothing_to_cancel)
         return
     user = await repo.get_or_create_user(
@@ -360,9 +468,13 @@ async def cmd_exit(message: Message, state: FSMContext, session: AsyncSession) -
         username=message.from_user.username,
         full_name=message.from_user.full_name,
     )
-    await message.answer(
+    menu_state = await build_menu_state(session, user)
+    await ui.reply_live_prompt(
+        message,
+        state,
         t.cancelled,
-        reply_markup=main_menu(user.is_admin, await build_menu_state(session, user)),
+        reply_markup=main_menu(user.is_admin, menu_state),
+        clear_state=True,
     )
 
 

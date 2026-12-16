@@ -153,7 +153,11 @@ async def _render_balance(edit_or_answer, session: AsyncSession, user) -> None:
 async def cb_bal_my(call: CallbackQuery, state: FSMContext, session: AsyncSession) -> None:
     await state.clear()  # сюда же ведут «Отмена»/«К балансу» из подпотоков
     user = await _get_user(session, call)
-    await _render_balance(call.message.edit_text, session, user)
+    await _render_balance(
+        lambda text, **kw: ui.edit_or_replace(call, text, **kw),
+        session,
+        user,
+    )
     await call.answer()
 
 
@@ -266,7 +270,9 @@ async def _ask_custom_amount(
     него ввод «300» после выбора звёзд молча выставил бы счёт в @CryptoBot."""
     await state.set_state(BalanceStates.custom_amount)
     await state.update_data(cancel_to="bal", method=method)
-    await call.message.edit_text(
+    await ui.remember_prompt(state, call.message)
+    await ui.edit_or_replace(
+        call,
         f"✏️ Введи сумму пополнения в рублях "
         f"({_CUSTOM_MIN_RUB}–{_CUSTOM_MAX_RUB}):",
         reply_markup=cancel_only(),
@@ -280,20 +286,28 @@ async def step_bal_custom_amount(
 ) -> None:
     raw = message.text.strip().replace("₽", "").strip()
     if not raw.isdigit() or not (_CUSTOM_MIN_RUB <= int(raw) <= _CUSTOM_MAX_RUB):
-        await message.answer(
-            f"Сумма — целое число {_CUSTOM_MIN_RUB}–{_CUSTOM_MAX_RUB} ₽. Ещё раз:"
+        await ui.reply_live_prompt(
+            message,
+            state,
+            f"Сумма — целое число {_CUSTOM_MIN_RUB}–{_CUSTOM_MAX_RUB} ₽. Ещё раз:",
+            reply_markup=cancel_only(),
+            clear_state=False,
         )
         return
     method = (await state.get_data()).get("method", "cryptobot")
-    await state.clear()
     user = await _get_user(session, message)
     if method == "stars":
+        await ui.replace_prompt_with_action(message, state, delete_user_msg=True)
+        await state.clear()
         await send_star_invoice(message, user, int(raw) * 100)
         return
+    send_live = lambda text, **kw: ui.reply_live_prompt(
+        message, state, text, clear_state=True, **kw
+    )
     if method == "platega":
-        await _create_and_show_platega(message.answer, session, user, int(raw) * 100)
+        await _create_and_show_platega(send_live, session, user, int(raw) * 100)
         return
-    await _create_and_show_invoice(message.answer, session, user, int(raw) * 100)
+    await _create_and_show_invoice(send_live, session, user, int(raw) * 100)
 
 
 @router.callback_query(F.data == f"{CB_BAL}:starx")
@@ -323,6 +337,7 @@ async def cb_bal_star_amount(call: CallbackQuery, session: AsyncSession) -> None
         return
     user = await _get_user(session, call)
     await session.commit()
+    await ui.replace_prompt_with_action(call)
     await send_star_invoice(call.message, user, int(raw) * 100)
     await call.answer()
 
@@ -712,7 +727,11 @@ async def cb_bal_ref(
             "работать.</i>"
         ),
     )
-    await call.message.edit_text(text, reply_markup=referral_kb(origin))
+    await ui.edit_or_replace(
+        call,
+        text,
+        reply_markup=referral_kb(origin, ref_link=link),
+    )
     await call.answer()
 
 
@@ -722,7 +741,9 @@ async def cb_bal_ref_edit(call: CallbackQuery, state: FSMContext) -> None:
     # Откуда пришли, помним в FSM: после сохранения имени человек должен
     # вернуться туда же, а у экрана «готово» своего callback_data уже нет.
     await state.update_data(cancel_to="ref", ref_origin=origin_of(call.data))
-    await call.message.edit_text(
+    await ui.remember_prompt(state, call.message)
+    await ui.edit_or_replace(
+        call,
         ui.screen(
             ui.title("✏️", "Своё имя в ссылке"),
             lead="Пришли, каким словом хочешь заменить хвост ссылки.",
@@ -745,26 +766,36 @@ async def step_ref_code(message: Message, state: FSMContext, session: AsyncSessi
     user = await _get_user(session, message)
     result = await referral.set_code(session, user, message.text)
     if result == "invalid":
-        await message.answer(
+        await ui.reply_live_prompt(
+            message,
+            state,
             "Так не подойдёт. Нужна латиница, цифры или подчёркивание, от 3 до "
-            "32 символов, первым символом — буква. Попробуй ещё раз:"
+            "32 символов, первым символом — буква. Попробуй ещё раз:",
+            reply_markup=cancel_only(),
+            clear_state=False,
         )
         return
     if result == "taken":
-        await message.answer(
-            "Это имя уже занято. Придумай другое — например, добавь цифру:"
+        await ui.reply_live_prompt(
+            message,
+            state,
+            "Это имя уже занято. Придумай другое — например, добавь цифру:",
+            reply_markup=cancel_only(),
+            clear_state=False,
         )
         return
-    await state.clear()
     await session.commit()
     link = f"https://t.me/{await _get_bot_username()}?start=ref_{user.ref_code}"
-    await message.answer(
+    await ui.reply_live_prompt(
+        message,
+        state,
         ui.screen(
             ui.title("✅", "Готово"),
             lead="Теперь твоя ссылка выглядит так:",
             note=f"<code>{link}</code>",
         ),
-        reply_markup=referral_kb(origin),
+        reply_markup=referral_kb(origin, ref_link=link),
+        clear_state=True,
     )
 
 

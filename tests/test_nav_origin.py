@@ -134,7 +134,16 @@ class TestButtonsAreAlive:
 
     @pytest.mark.parametrize(
         "data",
-        ["menu:notify_toggle:more", "bal:refedit:more", "menu:more", "menu:howto"],
+        [
+            "menu:notify_toggle:more",
+            "bal:refedit:more",
+            "menu:more",
+            "menu:howto",
+            "menu:howto:more",
+            "menu:howto:android:more",
+            "menu:howto:ios:more",
+            "menu:howto:pc:more",
+        ],
     )
     def test_inner_buttons_have_a_handler(self, data: str) -> None:
         assert any(_handled_by(r, data) for r in _routers()), f"некому обработать {data}"

@@ -1,13 +1,14 @@
 """Устройства юзера и его подписка (Блок 9)."""
 from __future__ import annotations
 
-from aiogram.types import InlineKeyboardMarkup
+from aiogram.types import CopyTextButton, InlineKeyboardMarkup
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
+from bot.keyboards.inline.menu import ORIGIN_MORE, back_target
 from bot.keyboards.inline.prefixes import CB_BAL, CB_CFG, CB_DEVICE, CB_MENU, CB_SUB, CB_WDTT
 
 
-def config_format_kb(peer_id: int) -> InlineKeyboardMarkup:
+def config_format_kb(peer_id: int, device_id: int | None = None) -> InlineKeyboardMarkup:
     """Чем прислать конфиг. Файл первой кнопкой — он нужен чаще всего и
     работает на любой платформе; QR и ссылка закрывают частные случаи
     (другое устройство рядом / этот же телефон)."""
@@ -15,7 +16,13 @@ def config_format_kb(peer_id: int) -> InlineKeyboardMarkup:
     kb.button(text="📄 Файлом",    callback_data=f"{CB_CFG}:file:{peer_id}")
     kb.button(text="📱 QR-кодом",  callback_data=f"{CB_CFG}:qr:{peer_id}")
     kb.button(text="🔗 Ссылкой",   callback_data=f"{CB_CFG}:link:{peer_id}")
-    kb.adjust(1)
+    if device_id is not None:
+        kb.button(text="‹ Устройство", callback_data=f"{CB_DEVICE}:open:{device_id}")
+        kb.button(text="‹ Меню", callback_data=f"{CB_MENU}:open")
+        kb.adjust(1, 1, 1, 2)
+    else:
+        kb.button(text="‹ Меню", callback_data=f"{CB_MENU}:open")
+        kb.adjust(1)
     return kb.as_markup()
 
 
@@ -27,7 +34,22 @@ def config_format_device_kb(device_id: int) -> InlineKeyboardMarkup:
     kb.button(text="📄 Файлами",   callback_data=f"{CB_CFG}:file:dev:{device_id}")
     kb.button(text="📱 QR-кодами", callback_data=f"{CB_CFG}:qr:dev:{device_id}")
     kb.button(text="🔗 Ссылками",  callback_data=f"{CB_CFG}:link:dev:{device_id}")
-    kb.adjust(1)
+    kb.button(text="‹ Устройство", callback_data=f"{CB_DEVICE}:open:{device_id}")
+    kb.button(text="‹ Меню", callback_data=f"{CB_MENU}:open")
+    kb.adjust(1, 1, 1, 2)
+    return kb.as_markup()
+
+
+def delivery_back_kb(device_id: int | None = None) -> InlineKeyboardMarkup:
+    """Навигация под отправленным конфигом (QR / .conf / ссылка)."""
+    kb = InlineKeyboardBuilder()
+    if device_id is not None:
+        kb.button(text="‹ Устройство", callback_data=f"{CB_DEVICE}:open:{device_id}")
+        kb.button(text="‹ Меню", callback_data=f"{CB_MENU}:open")
+        kb.adjust(2)
+    else:
+        kb.button(text="‹ Меню", callback_data=f"{CB_MENU}:open")
+        kb.adjust(1)
     return kb.as_markup()
 
 
@@ -195,10 +217,18 @@ def device_created_kb(
     *,
     apk_url: str | None = None,
     info_url: str | None = None,
+    sub_url: str | None = None,
 ) -> InlineKeyboardMarkup:
-    """После создания устройства: подписка, скачивание приложения и конфиг для других клиентов."""
+    """После создания устройства: копирование подписки, приложение, конфиг для iOS/ПК."""
     kb = InlineKeyboardBuilder()
     sizes: list[int] = []
+    if sub_url and len(sub_url) <= 256:
+        kb.button(
+            text="📋 Скопировать ссылку",
+            copy_text=CopyTextButton(text=sub_url),
+            style="primary",
+        )
+        sizes.append(1)
     if apk_url:
         kb.button(text="📲 Скачать Moschata VPN", url=apk_url)
         sizes.append(1)
@@ -222,10 +252,18 @@ def device_sub_kb(
     *,
     apk_url: str,
     info_url: str | None = None,
+    sub_url: str | None = None,
 ) -> InlineKeyboardMarkup:
     """Кнопки экрана персональной подписки конкретного устройства."""
     kb = InlineKeyboardBuilder()
     sizes: list[int] = []
+    if sub_url and len(sub_url) <= 256:
+        kb.button(
+            text="📋 Скопировать ссылку",
+            copy_text=CopyTextButton(text=sub_url),
+            style="primary",
+        )
+        sizes.append(1)
     kb.button(text="📲 Скачать Moschata VPN", url=apk_url)
     sizes.append(1)
     if info_url:
@@ -234,6 +272,34 @@ def device_sub_kb(
     kb.button(text="🔄 Сменить ссылку", callback_data=f"{CB_DEVICE}:subrot:{device_id}")
     sizes.append(1)
     kb.button(text="‹ Устройство", callback_data=f"{CB_DEVICE}:open:{device_id}")
+    kb.button(text="‹ Меню", callback_data=f"{CB_MENU}:open")
+    sizes.append(2)
+    kb.adjust(*sizes)
+    return kb.as_markup()
+
+
+def legacy_sub_kb(
+    *,
+    sub_url: str | None = None,
+    info_url: str | None = None,
+    is_public: bool = True,
+) -> InlineKeyboardMarkup:
+    """Кнопки общей ссылки подписки аккаунта."""
+    kb = InlineKeyboardBuilder()
+    sizes: list[int] = []
+    if sub_url and len(sub_url) <= 256:
+        kb.button(
+            text="📋 Скопировать ссылку",
+            copy_text=CopyTextButton(text=sub_url),
+            style="primary",
+        )
+        sizes.append(1)
+    if is_public and info_url:
+        kb.button(text="🌐 Открыть в браузере", url=info_url)
+        sizes.append(1)
+    kb.button(text="🔄 Сменить общую ссылку", callback_data=f"{CB_SUB}:rotate")
+    sizes.append(1)
+    kb.button(text="‹ Подписка", callback_data=f"{CB_SUB}:my")
     kb.button(text="‹ Меню", callback_data=f"{CB_MENU}:open")
     sizes.append(2)
     kb.adjust(*sizes)
@@ -256,12 +322,45 @@ def sub_devices_pick_kb(rows: list[tuple[int, str]]) -> InlineKeyboardMarkup:
     return kb.as_markup()
 
 
-def howto_kb() -> InlineKeyboardMarkup:
-    """Справка «как подключить»: выход в поддержку и в меню."""
+def howto_kb(
+    origin: str | None = None,
+    *,
+    android_url: str | None = None,
+    active_platform: str | None = None,
+) -> InlineKeyboardMarkup:
+    """Справка «как подключить» с выбором платформы, ссылкой на приложение и возвратом."""
+    tail = f":{ORIGIN_MORE}" if origin == ORIGIN_MORE else ""
     kb = InlineKeyboardBuilder()
+    sizes: list[int] = []
+
+    kb.button(text="🤖 Android", callback_data=f"{CB_MENU}:howto:android{tail}")
+    kb.button(text="🍏 iPhone", callback_data=f"{CB_MENU}:howto:ios{tail}")
+    kb.button(text="💻 ПК", callback_data=f"{CB_MENU}:howto:pc{tail}")
+    sizes.append(3)
+
+    if active_platform == "android" and android_url:
+        kb.button(text="📲 Скачать Moschata VPN", url=android_url, style="primary")
+        sizes.append(1)
+    elif active_platform == "ios":
+        kb.button(
+            text="📲 Скачать AmneziaVPN",
+            url="https://apps.apple.com/us/app/amneziavpn/id1600529900",
+            style="primary",
+        )
+        sizes.append(1)
+    elif active_platform == "pc":
+        kb.button(
+            text="💻 Скачать AmneziaVPN",
+            url="https://amnezia.org/downloads",
+            style="primary",
+        )
+        sizes.append(1)
+
+    back_text, back_data = back_target(origin)
     kb.button(text="🆘 Поддержка", callback_data=f"{CB_MENU}:help")
-    kb.button(text="‹ Меню", callback_data=f"{CB_MENU}:open")
-    kb.adjust(2)
+    kb.button(text=back_text, callback_data=back_data)
+    sizes.append(2)
+    kb.adjust(*sizes)
     return kb.as_markup()
 
 

@@ -38,12 +38,13 @@ def _link(platform: str | None) -> str:
 class TestCreated:
     def test_android_gets_the_exact_path(self) -> None:
         text = _created("android")
-        assert "Профили" in text and "Из буфера" in text
+        assert "Локации и серверы" in text and "Вставить из буфера" in text
 
     @pytest.mark.parametrize("platform", ["ios", "pc"])
     def test_other_platforms_get_a_generic_step(self, platform: str) -> None:
         """Путь по кнопкам там не проверен — называть его нельзя."""
         text = _created(platform)
+        assert "Локации и серверы" not in text
         assert "Профили" not in text
         assert "Импортируй ссылку" in text
 
@@ -64,17 +65,27 @@ class TestCreated:
 
 class TestLinkAgain:
     def test_android_gets_the_reminder(self) -> None:
-        assert "Из буфера" in _link("android")
+        assert "Вставить из буфера" in _link("android")
 
     def test_ios_does_not(self) -> None:
-        assert "Из буфера" not in _link("ios")
+        assert "Вставить из буфера" not in _link("ios")
 
     def test_old_access_without_platform_does_not_crash(self) -> None:
         # У доступов, выданных до появления платформы, platform = None.
-        assert "Из буфера" not in _link(None)
+        assert "Вставить из буфера" not in _link(None)
 
 
 class TestApp:
+    def test_android_points_to_s3_mirror_when_enabled(self, monkeypatch) -> None:
+        from bot.config import settings
+
+        monkeypatch.setattr(settings, "s3_access_key", "ak")
+        monkeypatch.setattr(settings, "s3_secret_key", "sk")
+        monkeypatch.setattr(settings, "s3_bucket", "moschata")
+        block = _app_block("android")
+        assert "/app/index.html" in block
+        assert "amurcanov" not in block
+
     def test_android_points_to_the_maintained_app(self) -> None:
         """Прежнее приложение архивировано автором: его репозиторий встречает
         человека надписью «разработка и поддержка прекращены»."""

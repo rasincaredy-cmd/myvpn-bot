@@ -274,8 +274,10 @@ async def cb_move_go(call: CallbackQuery, session: AsyncSession) -> None:
         return
     await session.commit()
 
+    done_text = t.move_done.format(label=ui.safe(peer_label), where_to=ui.safe(where_to))
     await call.message.edit_text(
-        t.move_done.format(label=peer_label, where_to=where_to),
+        done_text,
         reply_markup=back_to_devices_kb(),
     )
-    await ask_config_format(call.message.chat.id, session, new_peer)
+    with ui.in_place_target(call.message, header=done_text):
+        await ask_config_format(call.message.chat.id, session, new_peer)

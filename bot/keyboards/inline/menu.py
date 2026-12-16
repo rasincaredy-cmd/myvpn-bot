@@ -139,10 +139,11 @@ def more_menu() -> InlineKeyboardMarkup:
     # подписи стоят во всю ширину — в паре кнопка получает половину экрана и
     # обрезается многоточием (Влад, 22.08.2026).
     kb.button(text="💳 Тарифы", callback_data=f"{CB_LEGAL}:tariffs:{ORIGIN_MORE}")
+    kb.button(text="📖 Как подключить", callback_data=f"{CB_MENU}:howto:{ORIGIN_MORE}")
     kb.button(text="👥 Пригласить друга", callback_data=f"{CB_BAL}:ref:{ORIGIN_MORE}")
     kb.button(text="🔔 Оповещения", callback_data=f"{CB_MENU}:notify:{ORIGIN_MORE}")
     kb.button(text="🌍 Локации", callback_data=f"{CB_MENU}:locations:{ORIGIN_MORE}")
-    sizes += [1, 1, 2]
+    sizes += [1, 1, 1, 2]
 
     if settings.legal_privacy_url:
         kb.button(text="📄 Политика конфиденциальности", url=settings.legal_privacy_url)

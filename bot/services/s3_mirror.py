@@ -238,8 +238,8 @@ def render_subscription_info_html(
     <a href="{html_lib.escape(json_url)}" class="btn btn-secondary">📥 Скачать конфигурацию (.json)</a>
 
     <div class="hint">
-      <b>Для Android:</b> установите <b>Moschata VPN</b> и вставьте ссылку («Серверы и подписки» → «+» → «Из ссылки»).<br>
-      <b>Для других устройств (iOS, ПК, Amnezia):</b> используйте обычные конфиги из бота или <b>Amnezia Clean</b>.
+      <b>Для Android:</b> установите <b>Moschata VPN</b>, откройте «Локации и серверы» → «+» → «Вставить из буфера» → «Подключить».<br>
+      <b>Для других устройств (iOS, ПК):</b> используйте обычные конфиги из бота в <b>AmneziaVPN</b>.
     </div>
   </div>
 

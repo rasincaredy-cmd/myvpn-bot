@@ -28,6 +28,7 @@ from bot.keyboards.inline import (
     device_created_kb,
     device_sub_kb,
     devices_list_kb,
+    legacy_sub_kb,
     limit_reached_kb,
     sub_devices_pick_kb,
     subscription_kb,
@@ -114,13 +115,13 @@ def _format_device_sub_text(
         lines.extend(["", "⚠️ <i>Прежняя ссылка отключена только у этого устройства — остальные устройства работают как раньше.</i>"])
     lines.extend([
         "",
-        "💡 <i>Нажми на ссылку, чтобы скопировать её.</i>",
+        "💡 <i>Нажми «📋 Скопировать ссылку» ниже или тапни по адресу.</i>",
         "",
-        "<b>Как подключиться:</b>",
-        "1. Поставь приложение <b>Moschata VPN</b> (Android) или <b>AmneziaVPN / Amnezia Clean</b>.",
-        "2. Вставь эту ссылку: в приложении открой <b>«Профили» → «+» → «Из ссылки»</b>.",
+        "<b>Как подключиться на Android (Moschata VPN):</b>",
+        "1. Установи <b>Moschata VPN</b> (кнопка ниже).",
+        "2. Нажми значок серверов вверху справа (<b>«Локации и серверы»</b>) → <b>«+»</b> → <b>«Вставить из буфера»</b> → <b>«Подключить»</b>.",
         "",
-        f"Внутри этой ссылки — настройки <b>только для «{ui.safe(device_label)}»</b> (обычный VPN и резервное подключение). Они обновляются сами.",
+        f"В ссылке — настройки <b>только для «{ui.safe(device_label)}»</b> (обычный VPN и резерв). Они обновляются сами.",
     ])
     return "\n".join(lines)
 
@@ -149,7 +150,7 @@ async def cb_dev_list(call: CallbackQuery, session: AsyncSession) -> None:
     ]
     can_add = _sub_active(user) and used < user.sub_max_devices
 
-    head = "📱 <b>Мои устройства</b>"
+    head = "📱 <b>Устройства</b>"
     if not _sub_active(user):
         head += (
             "\n<i>Подписка закончилась — устройства на паузе, конфиги хранятся "
@@ -170,7 +171,8 @@ async def cb_dev_list(call: CallbackQuery, session: AsyncSession) -> None:
             "и подскажу, как настроить."
         )
 
-    await call.message.edit_text(
+    await ui.edit_or_replace(
+        call,
         head,
         reply_markup=devices_list_kb(
             rows, used, user.sub_max_devices, can_add, page,
@@ -233,7 +235,8 @@ async def cb_dev_add(call: CallbackQuery, state: FSMContext, session: AsyncSessi
         return
     await state.set_state(DeviceStates.label)
     await state.update_data(cancel_to="dev")  # отмена → список устройств
-    await call.message.edit_text(t.device_ask_label, reply_markup=cancel_only())
+    await ui.remember_prompt(state, call.message)
+    await ui.edit_or_replace(call, t.device_ask_label, reply_markup=cancel_only())
     await call.answer()
 
 
@@ -241,12 +244,15 @@ async def cb_dev_add(call: CallbackQuery, state: FSMContext, session: AsyncSessi
 async def step_device_label(message: Message, state: FSMContext, session: AsyncSession) -> None:
     label = message.text.strip()
     if not is_valid_label(label):
-        await message.answer(
+        await ui.reply_live_prompt(
+            message,
+            state,
             "Такое название не подходит. До 32 символов: буквы, цифры, пробелы, "
-            "дефис или подчёркивание — например, «Телефон мамы». Попробуй ещё раз:"
+            "дефис или подчёркивание — например, <code>Телефон</code>. Попробуй ещё раз:",
+            reply_markup=cancel_only(),
+            clear_state=False,
         )
         return
-    await state.clear()
     user = await repo.get_or_create_user(
         session,
         tg_id=message.from_user.id,
@@ -255,20 +261,31 @@ async def step_device_label(message: Message, state: FSMContext, session: AsyncS
     )
     # Повторная проверка лимита/срока (мог измениться, пока вводил метку).
     if not _sub_active(user) or await repo.count_active_devices(session, user.id) >= user.sub_max_devices:
-        await message.answer(
+        await ui.reply_live_prompt(
+            message,
+            state,
             "Не получилось добавить устройство: достигнут лимит по подписке "
             "или она закончилась. Загляни в «🎫 Подписка».",
             reply_markup=back_to_menu(),
+            clear_state=True,
         )
         return
     if not await repo.list_ready_servers(session, for_user=user):
-        await message.answer(
+        await ui.reply_live_prompt(
+            message,
+            state,
             "Локации сейчас недоступны — попробуй чуть позже.",
             reply_markup=back_to_menu(),
+            clear_state=True,
         )
         return
 
-    status_msg = await message.answer("⏳ Создаю устройство...")
+    await ui.reply_live_prompt(
+        message,
+        state,
+        "⏳ Создаю устройство...",
+        clear_state=True,
+    )
     device = await repo.create_device(session, user_id=user.id, label=label)
     try:
         # Устройство = группа конфигов по всем READY-локациям (Блок 8). expires_at=None:
@@ -286,7 +303,8 @@ async def step_device_label(message: Message, state: FSMContext, session: AsyncS
         # Сырой exc юзеру не показываем: пугает, может раскрыть host:port
         # сервера и сломать HTML-разметку символом «<».
         logger.warning("Device create failed: {}", exc)
-        await status_msg.edit_text(
+        await ui.update_tracked_screen(
+            message,
             "⚠️ Не получилось создать устройство — что-то сбоит на нашей "
             "стороне. Подожди пару минут и попробуй ещё раз. Не помогло — "
             "загляни в «🆘 Поддержка», разберёмся.",
@@ -296,13 +314,12 @@ async def step_device_label(message: Message, state: FSMContext, session: AsyncS
     except Exception:
         await session.rollback()
         logger.exception("Unexpected device create error")
-        await status_msg.edit_text(t.error_generic, reply_markup=back_to_menu())
+        await ui.update_tracked_screen(
+            message, t.error_generic, reply_markup=back_to_menu()
+        )
         return
 
     await s3_mirror.sync_user_subscriptions(session, user.id)
-    import contextlib
-    with contextlib.suppress(Exception):
-        await status_msg.delete()
 
     sub_url, info_url, lan_sub_url, is_public = _build_sub_urls(dev_token)
     bypass_note = (
@@ -311,24 +328,27 @@ async def step_device_label(message: Message, state: FSMContext, session: AsyncS
         else "⚡ Резервное подключение можно добавить отдельно, если оно есть в тарифе."
     )
     msg_lines = [
-        f"🎉 <b>Устройство «{ui.safe(label)}» добавлено</b>\n",
-        f"🔗 <b>Персональная ссылка подписки</b> (нажми, чтобы скопировать):",
+        f"🎉 <b>Устройство «{ui.safe(label)}» готово</b>\n",
+        "🔗 <b>Ссылка подписки:</b>",
         f"<code>{sub_url}</code>",
     ]
     if not is_public and lan_sub_url:
         msg_lines.append(f"<code>{lan_sub_url}</code>")
     msg_lines.extend([
         "",
-        "1️⃣ Поставь <b>Moschata VPN</b> (Android) и вставь эту ссылку: «Серверы и подписки» → «+» → «Из ссылки».",
-        f"2️⃣ {bypass_note}",
-        "3️⃣ Если пользуешься <b>AmneziaVPN</b> (iOS, ПК, роутер) — жми «📥 Конфиг (AmneziaVPN)» ниже.",
+        "🤖 <b>Android:</b> поставь <b>Moschata VPN</b>, нажми значок серверов "
+        "(<b>«Локации и серверы»</b>) → <b>«+»</b> → <b>«Вставить из буфера»</b>.",
+        f"{bypass_note}",
+        "🍏 <b>iPhone / 💻 ПК:</b> жми «📥 Конфиг (AmneziaVPN)» ниже.",
     ])
-    await message.answer(
+    await ui.update_tracked_screen(
+        message,
         "\n".join(msg_lines),
         reply_markup=device_created_kb(
             device.id,
             apk_url=s3_mirror.get_android_app_url(),
             info_url=info_url,
+            sub_url=sub_url,
         ),
     )
 
@@ -359,7 +379,7 @@ async def cb_dev_open(call: CallbackQuery, session: AsyncSession) -> None:
     # удвоение. Работать он при этом продолжает — сутки на замену файла есть.
     active_peers = relocate.visible_peers(peers)
     lines = [
-        f"📱 <b>{device.label}</b>",
+        f"📱 <b>{ui.safe(device.label)}</b>",
         f"• Статус: <b>{t.STATUS_RU.get(device.status, device.status)}</b>",
     ]
     if not active:
@@ -375,7 +395,7 @@ async def cb_dev_open(call: CallbackQuery, session: AsyncSession) -> None:
             loc = labels.get(p.server_id, "?")
             # Расход по каждому конфигу (Блок «Мелочи 2»): раньше в карточке был
             # только список локаций, и юзер не видел, что куда потратил.
-            lines.append(f"   • {loc} — {amnezia.fmt_bytes(p.traffic_used_bytes)}")
+            lines.append(f"   • {ui.safe(loc)} — {amnezia.fmt_bytes(p.traffic_used_bytes)}")
             locations.append((p.id, loc))
     active_acc = [a for a in accesses if a.status == PeerStatus.ACTIVE]
     lines.append(f"• Резервных подключений: <b>{len(active_acc)}</b>")
@@ -385,12 +405,10 @@ async def cb_dev_open(call: CallbackQuery, session: AsyncSession) -> None:
         a.traffic_used_bytes for a in accesses
     )
     lines.append(f"• 📊 Всего трафика: <b>{amnezia.fmt_bytes(dev_total)}</b>")
-    # Кнопка «Сменить сервер» (Этап C): есть что переселять, устройство живо и
-    # подписка не кончилась. Кулдаун здесь не смотрим — он живёт на экранах
-    # переезда: карточка не должна ходить на каждый конфиг за его сроком.
     can_move = bool(active_peers) and active and _sub_active(user)
     can_add_bypass = active and await _can_auto_add_bypass(session, user, device.id)
-    await call.message.edit_text(
+    await ui.edit_or_replace(
+        call,
         "\n".join(lines),
         reply_markup=device_card_kb(
             device.id, can_get=active, can_revoke=active,
@@ -422,7 +440,8 @@ async def cb_dev_send_one(call: CallbackQuery, session: AsyncSession) -> None:
             show_alert=True,
         )
         return
-    await ask_config_format(call.message.chat.id, session, peer)
+    with ui.in_place_target(call.message):
+        await ask_config_format(call.message.chat.id, session, peer)
     await call.answer()
 
 
@@ -440,10 +459,10 @@ async def cb_dev_send(call: CallbackQuery, session: AsyncSession) -> None:
     if not peers:
         await call.answer("Нет активных конфигов", show_alert=True)
         return
-    # Вопрос про формат задаём один раз на устройство: до 10.08.2026 он
-    # приходил на каждую локацию, и юзер отвечал на него столько раз,
-    # сколько у него конфигов.
-    await ask_config_format_for_device(call.message.chat.id, session, device, peers)
+    with ui.in_place_target(call.message):
+        await ask_config_format_for_device(
+            call.message.chat.id, session, device, peers
+        )
     await call.answer()
 
 
@@ -459,9 +478,11 @@ async def cb_dev_rename(call: CallbackQuery, state: FSMContext, session: AsyncSe
         return
     await state.set_state(DeviceStates.rename)
     await state.update_data(device_id=device_id, cancel_to="dev")
-    await call.message.edit_text(
+    await ui.remember_prompt(state, call.message)
+    await ui.edit_or_replace(
+        call,
         "✏️ <b>Переименование устройства</b>\n\n"
-        f"Сейчас: <code>{device.label}</code>\n\n"
+        f"Сейчас: <code>{ui.safe(device.label)}</code>\n\n"
         "Введи новое название (до 32 символов: буквы, цифры, пробелы, дефис "
         "или подчёркивание):",
         reply_markup=cancel_only(),
@@ -473,17 +494,23 @@ async def cb_dev_rename(call: CallbackQuery, state: FSMContext, session: AsyncSe
 async def step_device_rename(message: Message, state: FSMContext, session: AsyncSession) -> None:
     label = message.text.strip()
     if not is_valid_label(label):
-        await message.answer(
+        await ui.reply_live_prompt(
+            message,
+            state,
             "Такое название не подходит. До 32 символов: буквы, цифры, пробелы, "
-            "дефис или подчёркивание. Попробуй ещё раз:"
+            "дефис или подчёркивание. Попробуй ещё раз:",
+            reply_markup=cancel_only(),
+            clear_state=False,
         )
         return
     data = await state.get_data()
-    await state.clear()
     device = await repo.get_device(session, data["device_id"])
     user = await repo.get_user_by_tg_id(session, message.from_user.id)
     if device is None or user is None or device.user_id != user.id:
-        await message.answer("Устройство не найдено.", reply_markup=back_to_menu())
+        await ui.reply_live_prompt(
+            message, state, "Устройство не найдено.",
+            reply_markup=back_to_menu(), clear_state=True,
+        )
         return
     old = device.label
     device.label = label
@@ -499,11 +526,16 @@ async def step_device_rename(message: Message, state: FSMContext, session: Async
     from aiogram.utils.keyboard import InlineKeyboardBuilder as IKB
     kb = IKB()
     kb.button(text="‹ Устройство", callback_data=f"{CB_DEVICE}:open:{device.id}")
-    await message.answer(
-        f"✅ Устройство теперь называется <b>{label}</b>.\n"
+    kb.button(text="‹ Меню", callback_data=f"{CB_MENU}:open")
+    kb.adjust(2)
+    await ui.reply_live_prompt(
+        message,
+        state,
+        f"✅ Устройство теперь называется <b>{ui.safe(label)}</b>.\n"
         "<i>Конфиги на твоих устройствах перенастраивать не нужно — название "
         "меняется только в боте.</i>",
         reply_markup=kb.as_markup(),
+        clear_state=True,
     )
 
 
@@ -652,7 +684,8 @@ async def cb_sub_my(call: CallbackQuery, session: AsyncSession) -> None:
     # подарены, у бессрочной менять нечего, у истёкшей пересчитывать нечего.
     can_switch = can_pay and not perpetual and not user.is_trial and active
 
-    await call.message.edit_text(
+    await ui.edit_or_replace(
+        call,
         text,
         reply_markup=subscription_kb(
             can_pay=can_pay and not perpetual,
@@ -676,12 +709,14 @@ async def cb_dev_sub(call: CallbackQuery, session: AsyncSession) -> None:
     await session.commit()
     await s3_mirror.sync_device_subscription(session, device.id)
     sub_url, info_url, lan_sub_url, is_public = _build_sub_urls(token)
-    await call.message.edit_text(
+    await ui.edit_or_replace(
+        call,
         _format_device_sub_text(device.label, sub_url, lan_sub_url, is_public),
         reply_markup=device_sub_kb(
             device.id,
             apk_url=s3_mirror.get_android_app_url(),
             info_url=info_url,
+            sub_url=sub_url,
         ),
     )
     await call.answer()
@@ -702,12 +737,14 @@ async def cb_dev_sub_rotate(call: CallbackQuery, session: AsyncSession) -> None:
     await s3_mirror.delete_subscription_token(old_token)
     await s3_mirror.sync_device_subscription(session, device.id)
     sub_url, info_url, lan_sub_url, is_public = _build_sub_urls(new_token)
-    await call.message.edit_text(
+    await ui.edit_or_replace(
+        call,
         _format_device_sub_text(device.label, sub_url, lan_sub_url, is_public, rotated=True),
         reply_markup=device_sub_kb(
             device.id,
             apk_url=s3_mirror.get_android_app_url(),
             info_url=info_url,
+            sub_url=sub_url,
         ),
     )
     await call.answer("✅ Ссылка устройства обновлена! Прежняя больше не действует.", show_alert=True)
@@ -726,7 +763,8 @@ async def cb_dev_bypass(call: CallbackQuery, session: AsyncSession) -> None:
         await call.answer("Устройство не активно", show_alert=True)
         return
     if await repo.count_active_wdtt_for_user(session, user.id) >= user.sub_max_bypass:
-        await call.message.edit_text(
+        await ui.edit_or_replace(
+            call,
             ui.screen(
                 ui.title("⚡", "Все резервные подключения заняты"),
                 lead=f"В тарифе доступно {user.sub_max_bypass}.",
@@ -739,7 +777,8 @@ async def cb_dev_bypass(call: CallbackQuery, session: AsyncSession) -> None:
     await call.answer("Подключаю…")
     ok = await _auto_issue_bypass_for_device(session, user, device)
     if not ok:
-        await call.message.answer(
+        await ui.edit_or_replace(
+            call,
             "⚠️ Не получилось создать резервное подключение — попробуй ещё раз чуть позже.",
             reply_markup=back_to_menu(),
         )
@@ -749,13 +788,15 @@ async def cb_dev_bypass(call: CallbackQuery, session: AsyncSession) -> None:
     await session.commit()
     await s3_mirror.sync_user_subscriptions(session, user.id)
     sub_url, info_url, lan_sub_url, is_public = _build_sub_urls(token)
-    await call.message.edit_text(
+    await ui.edit_or_replace(
+        call,
         f"✅ <b>Резервное подключение добавлено к «{ui.safe(device.label)}»</b>\n\n"
         + _format_device_sub_text(device.label, sub_url, lan_sub_url, is_public),
         reply_markup=device_sub_kb(
             device.id,
             apk_url=s3_mirror.get_android_app_url(),
             info_url=info_url,
+            sub_url=sub_url,
         ),
     )
 
@@ -778,7 +819,6 @@ async def _send_legacy_account_sub(call: CallbackQuery, session: AsyncSession, *
         await s3_mirror.delete_subscription_token(old_token)
     await s3_mirror.sync_subscription_target(session, user, device=None, token=token)
     sub_url, info_url, lan_sub_url, is_public = _build_sub_urls(token)
-    from aiogram.utils.keyboard import InlineKeyboardBuilder
 
     head = (
         "🔄 <b>Общая ссылка подписки обновлена!</b>"
@@ -794,19 +834,15 @@ async def _send_legacy_account_sub(call: CallbackQuery, session: AsyncSession, *
         "Для одного устройства лучше брать его персональную ссылку в «📱 Устройства».",
     ])
 
-    kb = InlineKeyboardBuilder()
-    sizes: list[int] = []
-    if is_public and info_url:
-        kb.button(text="🌐 Открыть в браузере", url=info_url)
-        sizes.append(1)
-    kb.button(text="🔄 Сменить общую ссылку", callback_data=f"{CB_SUB}:rotate")
-    sizes.append(1)
-    kb.button(text="‹ Подписка", callback_data=f"{CB_SUB}:my")
-    kb.button(text="‹ Меню", callback_data=f"{CB_MENU}:open")
-    sizes.append(2)
-    kb.adjust(*sizes)
-
-    await call.message.edit_text("\n".join(text_lines), reply_markup=kb.as_markup())
+    await ui.edit_or_replace(
+        call,
+        "\n".join(text_lines),
+        reply_markup=legacy_sub_kb(
+            sub_url=sub_url,
+            info_url=info_url,
+            is_public=is_public,
+        ),
+    )
     if rotated:
         await call.answer("✅ Общая ссылка обновлена! Прежняя больше не действует.", show_alert=True)
     else:
@@ -832,7 +868,8 @@ async def cb_sub_link(call: CallbackQuery, session: AsyncSession) -> None:
         kb.button(text="‹ Подписка", callback_data=f"{CB_SUB}:my")
         kb.button(text="‹ Меню", callback_data=f"{CB_MENU}:open")
         kb.adjust(1)
-        await call.message.edit_text(
+        await ui.edit_or_replace(
+            call,
             "🔗 <b>Ссылки подписки</b>\n\n"
             "Сначала добавь устройство — у каждого устройства будет своя чистая ссылка "
             "подписки без перемешивания конфигов.",
@@ -847,19 +884,22 @@ async def cb_sub_link(call: CallbackQuery, session: AsyncSession) -> None:
         await session.commit()
         await s3_mirror.sync_device_subscription(session, dev.id)
         sub_url, info_url, lan_sub_url, is_public = _build_sub_urls(token)
-        await call.message.edit_text(
+        await ui.edit_or_replace(
+            call,
             _format_device_sub_text(dev.label, sub_url, lan_sub_url, is_public),
             reply_markup=device_sub_kb(
                 dev.id,
                 apk_url=s3_mirror.get_android_app_url(),
                 info_url=info_url,
+                sub_url=sub_url,
             ),
         )
         await call.answer()
         return
 
     rows = [(d.id, d.label) for d in active_devs]
-    await call.message.edit_text(
+    await ui.edit_or_replace(
+        call,
         "🔗 <b>Персональные ссылки по устройствам</b>\n\n"
         "У каждого устройства своя ссылка — так настройки телефона и компьютера не "
         "смешиваются в одном приложении.\n\n"

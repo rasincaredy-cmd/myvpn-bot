@@ -1,7 +1,7 @@
 """Баланс, пополнение, инвойсы и конструктор тарифа (Блок «Баланс»)."""
 from __future__ import annotations
 
-from aiogram.types import InlineKeyboardMarkup
+from aiogram.types import CopyTextButton, InlineKeyboardMarkup
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from bot.keyboards.inline.menu import ORIGIN_MORE
@@ -276,8 +276,12 @@ def tariff_confirm_kb(devices: int, bypass: int) -> InlineKeyboardMarkup:
     return kb.as_markup()
 
 
-def referral_kb(origin: str | None = None) -> InlineKeyboardMarkup:
-    """Реферальный экран: сменить имя в ссылке и выход.
+def referral_kb(
+    origin: str | None = None,
+    *,
+    ref_link: str | None = None,
+) -> InlineKeyboardMarkup:
+    """Реферальный экран: быстрое копирование, смена имени в ссылке и выход.
 
     Смена имени — отдельная кнопка, а не «настройка где-то там»: ссылку несут
     на форумы, и человек хочет, чтобы она называлась им, а не номером.
@@ -287,6 +291,12 @@ def referral_kb(origin: str | None = None) -> InlineKeyboardMarkup:
     """
     tail = f":{origin}" if origin else ""
     kb = InlineKeyboardBuilder()
+    if ref_link and len(ref_link) <= 256:
+        kb.button(
+            text="📋 Скопировать ссылку",
+            copy_text=CopyTextButton(text=ref_link),
+            style="primary",
+        )
     kb.button(text="✏️ Изменить ссылку", callback_data=f"{CB_BAL}:refedit{tail}")
     if origin == ORIGIN_MORE:
         kb.button(text="‹ Ещё", callback_data=f"{CB_MENU}:more")

@@ -30,7 +30,7 @@ from bot.db import repo
 from bot.keyboards.inline import CB_SUPPORT, support_dialog_kb
 from bot.loader import bot as tg_bot
 from bot.states.install import SupportStates
-from bot.texts import t
+from bot.texts import t, ui
 
 router = Router(name="support")
 
@@ -104,7 +104,8 @@ async def _deliver_to_admins(message: Message, session: AsyncSession) -> bool:
 @router.callback_query(F.data == f"{CB_SUPPORT}:start")
 async def cb_support_start(call: CallbackQuery, state: FSMContext) -> None:
     await state.set_state(SupportStates.dialog)
-    await call.message.edit_text(t.support_intro, reply_markup=support_dialog_kb())
+    await ui.remember_prompt(state, call.message)
+    await ui.edit_or_replace(call, t.support_intro, reply_markup=support_dialog_kb())
     await call.answer()
 
 
@@ -112,11 +113,20 @@ async def cb_support_start(call: CallbackQuery, state: FSMContext) -> None:
 async def step_support_message(
     message: Message, state: FSMContext, session: AsyncSession
 ) -> None:
+    # Удаляем устаревшее приглашение «Напиши вопрос», но сообщение юзера НЕ удаляем —
+    # на него по route.user_msg_id приходит реплай от команды поддержки.
+    data = await state.get_data()
+    prompt_msg_id = data.get("prompt_msg_id")
+    prompt_chat_id = data.get("prompt_chat_id") or message.chat.id
+    await ui.delete_by_id_safe(getattr(message, "bot", None), prompt_chat_id, prompt_msg_id)
+
     if not await _deliver_to_admins(message, session):
-        await message.answer(t.support_failed, reply_markup=support_dialog_kb())
+        sent = await message.answer(t.support_failed, reply_markup=support_dialog_kb())
+        await ui.remember_prompt(state, sent)
         return
     # Остаёмся в диалоге: можно дописать детали следующим сообщением.
-    await message.answer(t.support_sent, reply_markup=support_dialog_kb())
+    sent = await message.answer(t.support_sent, reply_markup=support_dialog_kb())
+    await ui.remember_prompt(state, sent)
 
 
 # --- Реплаи вне режима диалога ------------------------------------------------

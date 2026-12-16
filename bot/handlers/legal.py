@@ -30,7 +30,7 @@ from bot.services.pricing import (
     per_device_kopeks,
     term_price_kopeks,
 )
-from bot.texts import t
+from bot.texts import t, ui
 
 router = Router(name="legal")
 
@@ -87,8 +87,10 @@ async def cb_tariffs(call: CallbackQuery) -> None:
     оставался на экране с одной кнопкой «назад» — искать, где платят, ему
     приходилось самому.
     """
-    await call.message.edit_text(
-        build_tariffs_text(), reply_markup=tariffs_kb(origin_of(call.data))
+    await ui.edit_or_replace(
+        call,
+        build_tariffs_text(),
+        reply_markup=tariffs_kb(origin_of(call.data)),
     )
     await call.answer()
 
@@ -129,7 +131,13 @@ async def cb_accept(call: CallbackQuery, session: AsyncSession) -> None:
     # на уровне модуля получился бы цикл.
     from bot.handlers.common import send_start_screens
 
-    await send_start_screens(call.message, user, is_new=True, session=session)
+    await send_start_screens(
+        call.message,
+        user,
+        is_new=True,
+        session=session,
+        display_name=call.from_user.full_name,
+    )
     await call.answer()
 
 

@@ -28,12 +28,15 @@ from bot.keyboards.inline import (
     limit_reached_kb,
     pick_location_kb,
     server_card,
+    wdtt_created_kb,
+    wdtt_link_kb,
     wdtt_platform_kb,
     wdtt_pick_device_kb,
+    wdtt_unbind_result_kb,
     wdtt_user_card_kb,
     wdtt_user_list_kb,
 )
-from bot.services import bypass_issue, wdtt as wdtt_svc
+from bot.services import bypass_issue, s3_mirror, wdtt as wdtt_svc
 from bot.services.crypto import decrypt
 from bot.services.ssh import SSHClient, SSHError
 from bot.states.install import WdttStates
@@ -94,6 +97,8 @@ def _import_hint(platform: str | None) -> str:
 
 def _app_block(platform: str) -> str:
     """Строка «где взять приложение» для t.wdtt_created."""
+    if platform == "android":
+        return s3_mirror.get_android_app_url()
     url = _PLATFORMS.get(platform, ("", "", None))[2]
     if url:
         return url
@@ -172,7 +177,8 @@ async def cb_wdtt_my(call: CallbackQuery, state: FSMContext, session: AsyncSessi
     # оставаться на виду, а «как это работает» нужно ровно один раз.
     text += "\n\n" + ui.help_block_raw(t.wdtt_intro_help)
 
-    await call.message.edit_text(
+    await ui.edit_or_replace(
+        call,
         text,
         reply_markup=wdtt_user_list_kb(
             rows, can_create=can_create, page=page,
@@ -193,22 +199,31 @@ async def cb_wdtt_my_open(call: CallbackQuery, session: AsyncSession) -> None:
     labels = await repo.server_labels_map(session)
     plat = _PLATFORMS.get(access.platform, ("—", ""))[0] if access.platform else "—"
     from bot.services import amnezia
-    text = (
-        f"⚡ <b>{access.label}</b>\n"
-        f"• Платформа: <b>{plat}</b>\n"
-        f"• 🌍 Локация: <b>{ui.safe(labels.get(access.server_id, '—'))}</b>\n"
-        f"• Статус: <b>{t.STATUS_RU.get(access.status, access.status)}</b>\n"
-        f"• 📊 Трафик: {amnezia.fmt_bytes(access.traffic_used_bytes)}"
-    )
+    facts = [
+        ui.fact("📱", "Платформа", plat),
+        ui.fact("🌍", "Локация", labels.get(access.server_id, "—")),
+        ui.fact("⚡", "Статус", t.STATUS_RU.get(access.status, access.status)),
+        ui.fact("📊", "Трафик", amnezia.fmt_bytes(access.traffic_used_bytes)),
+    ]
     if access.expires_at:
-        text += f"\n• ⏱ Действует до: {fmt_msk(access.expires_at, with_time=False)}"
+        facts.append(ui.fact("⏱", "Действует до", fmt_msk(access.expires_at, with_time=False)))
+    note = None
     if access.status != PeerStatus.ACTIVE:
-        text += (
-            "\n\n⏸ <i>Отключён до продления подписки. Прежняя ссылка оживёт "
-            "при продлении сама — удалять доступ не нужно.</i>"
+        note = (
+            "⏸ Отключён до продления подписки. Прежняя ссылка оживёт "
+            "при продлении сама — удалять доступ не нужно."
         )
-    await call.message.edit_text(
-        text, reply_markup=wdtt_user_card_kb(access.id, can_get=access.status == PeerStatus.ACTIVE)
+    text = ui.screen(
+        ui.title("⚡", access.label),
+        facts=facts,
+        note=note,
+    )
+    await ui.edit_or_replace(
+        call,
+        text,
+        reply_markup=wdtt_user_card_kb(
+            access.id, can_get=access.status == PeerStatus.ACTIVE, show_unbind=True
+        ),
     )
     await call.answer()
 
@@ -228,18 +243,19 @@ async def cb_wdtt_my_link(call: CallbackQuery, session: AsyncSession) -> None:
     app = _PLATFORMS.get(access.platform, ("", "", None))[1] if access.platform else ""
     app_line = (
         f"Импортируй её в приложение резервного подключения — <b>{app}</b>." if app
-        else "Импортируй её в приложение резервного подключения (qWDTT — Android, VK Turn Proxy — iOS, PWDTT — ПК)."
+        else "Импортируй её в приложение резервного подключения (Moschata VPN — Android, VK Turn Proxy — iOS, PWDTT — ПК)."
     )
-    # Адрес подставляем из карточки сервера, а не из того, что записано в
-    # ссылке: после смены IP у хостера в базе лежит мёртвый адрес, и юзер
-    # получил бы ссылку, которая никуда не ведёт.
-    await call.message.answer(
+    link = await _link_for(session, access)
+    apk_url = s3_mirror.get_android_app_url() if access.platform == "android" else None
+    await ui.edit_or_replace(
+        call,
         t.wdtt_link.format(
-            link=await _link_for(session, access), app_line=app_line,
+            link=link, app_line=app_line,
             import_hint=_import_hint(access.platform),
-        )
+        ),
+        reply_markup=wdtt_link_kb(access.id, link=link, apk_url=apk_url),
     )
-    await call.answer("Отправил ссылку")
+    await call.answer()
 
 
 async def _unbind_access(
@@ -311,7 +327,11 @@ async def cb_wdtt_my_unbind(call: CallbackQuery, session: AsyncSession) -> None:
     await call.answer("Отвязываю…")
     was_bound = await _unbind_access(session, access, actor_tg_id=user.tg_id)
     await session.commit()
-    await call.message.answer(_unbind_result_text(was_bound))
+    await ui.edit_or_replace(
+        call,
+        _unbind_result_text(was_bound),
+        reply_markup=wdtt_unbind_result_kb(access.id),
+    )
 
 
 @router.callback_query(F.data.startswith(f"{CB_WDTT}:myrevoke:"))
@@ -526,14 +546,16 @@ async def cb_wdtt_platform(call: CallbackQuery, state: FSMContext, session: Asyn
 
     labels = await repo.server_labels_map(session)
     app_name = _PLATFORMS[platform][1]
+    apk_url = s3_mirror.get_android_app_url() if platform == "android" else None
     msg_text = t.wdtt_created.format(
-        label=label, server=labels.get(server.id, server.name),
+        label=ui.safe(label), server=ui.safe(labels.get(server.id, server.name)),
         app=app_name, app_block=_app_block(platform), link=link,
         import_step=_import_step(platform),
     )
-    await call.message.edit_text(
+    await ui.edit_or_replace(
+        call,
         msg_text,
-        reply_markup=back_to_menu(),
+        reply_markup=wdtt_created_kb(access.id, link=link, apk_url=apk_url),
     )
     await call.answer("Готово")
 

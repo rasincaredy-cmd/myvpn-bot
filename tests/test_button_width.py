@@ -66,13 +66,27 @@ def _keyboards() -> dict:
         "резервные подключения": k.wdtt_user_list_kb(
             [(1, "✅", "Телефон", "🇳🇱 Нидерланды")], can_create=True
         ),
-        "формат конфига": k.config_format_kb(1),
+        "формат конфига": k.config_format_kb(1, device_id=1),
+        "формат конфига (все)": k.config_format_device_kb(1),
+        "возврат после конфига": k.delivery_back_kb(1),
         "устройство создано": k.device_created_kb(
-            1, apk_url="https://example.com/app", info_url="https://example.com/info"
+            1, apk_url="https://example.com/app", info_url="https://example.com/info",
+            sub_url="https://example.com/sub/tok",
         ),
         "подписка устройства": k.device_sub_kb(
-            1, apk_url="https://example.com/app", info_url="https://example.com/info"
+            1, apk_url="https://example.com/app", info_url="https://example.com/info",
+            sub_url="https://example.com/sub/tok",
         ),
+        "общая подписка": k.legacy_sub_kb(
+            sub_url="https://example.com/sub/tok", info_url="https://example.com/info",
+        ),
+        "как подключить (обзор)": k.howto_kb(),
+        "как подключить (android)": k.howto_kb("more", android_url="https://example.com/app", active_platform="android"),
+        "как подключить (ios)": k.howto_kb(active_platform="ios"),
+        "резерв (ссылка)": k.wdtt_link_kb(1, link="wdtt://1.1.1.1:1:2:3:PASS:h", apk_url="https://example.com/app"),
+        "резерв (создан)": k.wdtt_created_kb(1, link="wdtt://1.1.1.1:1:2:3:PASS:h", apk_url="https://example.com/app"),
+        "резерв (отвязан)": k.wdtt_unbind_result_kb(1),
+        "рефералка": k.referral_kb("more", ref_link="https://t.me/bot?start=ref_vlad"),
         "выбор устройства для подписки": k.sub_devices_pick_kb([(1, "Телефон"), (2, "Комп")]),
         "тарифы (витрина сервиса)": k.tariffs_kb(),
     }

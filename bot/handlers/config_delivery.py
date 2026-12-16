@@ -24,12 +24,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from bot.config import settings
 from bot.db import repo
 from bot.db.models import Device, Peer, PeerStatus, Server
-from bot.keyboards.inline import CB_CFG, config_format_device_kb, config_format_kb
+from bot.keyboards.inline import (
+    CB_CFG,
+    config_format_device_kb,
+    config_format_kb,
+    delivery_back_kb,
+)
 from bot.loader import bot
 from bot.services import amnezia
 from bot.services.crypto import decrypt
 from bot.services.qrgen import conf_to_qr_png
-from bot.texts import t
+from bot.texts import t, ui
 
 router = Router(name="config_delivery")
 
@@ -78,54 +83,67 @@ def conf_filename(server: Server, label: str) -> str:
 async def ask_config_format(
     chat_id: int, session: AsyncSession, peer: Peer
 ) -> None:
-    """Одно сообщение с выбором вместо трёх сообщений подряд.
-
-    Раньше бот вываливал файл, картинку QR и ссылку сразу — на телефоне это
-    занимало весь экран, и юзер листал вверх, чтобы понять, что вообще
-    произошло. Спрашиваем один раз, шлём только выбранное.
-    """
+    """Выбор формата конфига: редактирует карточку на месте, если задан in_place_target."""
     from bot.handlers.configs import config_display_base
 
+    pending = ui.pop_in_place_target()
     server = await repo.get_server(session, peer.server_id)
     where = config_display_base(server) if server else "?"
-    await bot.send_message(
-        chat_id,
-        f"📦 <b>Конфиг «{peer.label}» · {where}</b>\n\n"
+    body = (
+        f"📦 <b>Конфиг «{ui.safe(peer.label)}» · {where}</b>\n\n"
         "Как тебе его прислать?\n\n"
         "📄 <b>Файлом</b> — универсально: открой файл в AmneziaVPN.\n"
         "📱 <b>QR-кодом</b> — если настраиваешь <b>другое</b> устройство.\n"
-        "🔗 <b>Ссылкой</b> — если настраиваешь <b>этот же</b> телефон.",
-        reply_markup=config_format_kb(peer.id),
+        "🔗 <b>Ссылкой</b> — если настраиваешь <b>этот же</b> телефон."
     )
+    kb = config_format_kb(peer.id, device_id=peer.device_id)
+    if pending is not None:
+        msg, header = pending
+        text = f"{header}\n\n{body}" if header else body
+        if msg is not None and hasattr(msg, "edit_text"):
+            try:
+                await msg.edit_text(text, reply_markup=kb)
+                return
+            except Exception:
+                pass
+    await bot.send_message(chat_id, body, reply_markup=kb)
 
 
 async def ask_config_format_for_device(
-    chat_id: int, session: AsyncSession, device: Device, peers: list[Peer]
+    chat_id: int,
+    session: AsyncSession,
+    device: Device,
+    peers: list[Peer],
 ) -> None:
-    """Один вопрос на всё устройство.
-
-    Раньше «получить все» задавало этот вопрос на каждую локацию, и юзер
-    отвечал на него столько раз, сколько у него конфигов.
-    """
+    """Один вопрос на всё устройство (на месте карточки устройства, если задан in_place_target)."""
     from bot.handlers.configs import config_display_base
 
+    pending = ui.pop_in_place_target()
     where = []
     for peer in peers:
         server = await repo.get_server(session, peer.server_id)
         where.append(config_display_base(server) if server else "?")
 
-    await bot.send_message(
-        chat_id,
-        f"📦 <b>Конфиги «{device.label}»</b> — {len(peers)} шт.\n"
+    text = (
+        f"📦 <b>Конфиги «{ui.safe(device.label)}»</b> — {len(peers)} шт.\n"
         f"<i>{', '.join(where)}</i>\n\n"
         "Как их прислать?\n\n"
         "📄 <b>Файлами</b> — универсально: открой каждый в AmneziaVPN.\n"
         "📱 <b>QR-кодами</b> — если настраиваешь <b>другое</b> устройство.\n"
         "🔗 <b>Ссылками</b> — если настраиваешь <b>этот же</b> телефон.\n\n"
         "Одной ссылкой сразу все локации не передать — приложение "
-        "принимает по одному серверу за раз.",
-        reply_markup=config_format_device_kb(device.id),
+        "принимает по одному серверу за раз."
     )
+    kb = config_format_device_kb(device.id)
+    if pending is not None:
+        msg, _header = pending
+        if msg is not None and hasattr(msg, "edit_text"):
+            try:
+                await msg.edit_text(text, reply_markup=kb)
+                return
+            except Exception:
+                pass
+    await bot.send_message(chat_id, text, reply_markup=kb)
 
 
 # Telegram не принимает в одном альбоме больше десяти вложений.
@@ -223,6 +241,9 @@ async def cb_config_format_device(call: CallbackQuery, session: AsyncSession) ->
 
     from bot.handlers.configs import config_display_base, make_vpn_link
 
+    back_kb = delivery_back_kb(device.id)
+    await ui.delete_message_safe(call.message)
+
     if kind == "link":
         blocks = []
         for server, peer, conf in built:
@@ -230,12 +251,14 @@ async def cb_config_format_device(call: CallbackQuery, session: AsyncSession) ->
             blocks.append(f"<b>{config_display_base(server)}</b>\n<code>{link}</code>")
         # Разбиваем по лимиту: одна ссылка ~960 символов, и с четвёртой локации
         # всё это в одно сообщение уже не влезало.
-        for text in pack_link_messages(
+        pages = pack_link_messages(
             blocks,
             "🔗 <b>Ссылки на твои конфиги</b>",
             "Нажми на ссылку — она скопируется. В AmneziaVPN жми «＋» и вставь.",
-        ):
-            await bot.send_message(chat_id, text)
+        )
+        for idx, text in enumerate(pages):
+            kb = back_kb if idx == len(pages) - 1 else None
+            await bot.send_message(chat_id, text, reply_markup=kb)
         await call.answer("Отправил")
         return
 
@@ -260,18 +283,26 @@ async def cb_config_format_device(call: CallbackQuery, session: AsyncSession) ->
                 )
             )
 
-    # Альбом из одного вложения Telegram не принимает — такой шлём как обычно.
+    # Альбом из одного вложения Telegram не принимает — такой шлём сразу с навигацией.
     if len(media) == 1:
         single = media[0]
         if kind == "qr":
-            await bot.send_photo(chat_id, photo=single.media, caption=single.caption)
+            await bot.send_photo(
+                chat_id, photo=single.media,
+                caption=f"📱 {single.caption} — открой AmneziaVPN → «＋» → «Сканировать QR-код».",
+                reply_markup=back_kb,
+            )
         else:
             await bot.send_document(
-                chat_id, document=single.media, caption=single.caption
+                chat_id, document=single.media,
+                caption=f"📄 {single.caption} — открой файл в AmneziaVPN.",
+                reply_markup=back_kb,
             )
-    else:
-        for group in _chunks(media, _ALBUM_LIMIT):
-            await bot.send_media_group(chat_id, media=group)
+        await call.answer("Отправил")
+        return
+
+    for group in _chunks(media, _ALBUM_LIMIT):
+        await bot.send_media_group(chat_id, media=group)
 
     hint = (
         "📱 Открой AmneziaVPN на <b>другом</b> устройстве → «＋» → "
@@ -279,7 +310,7 @@ async def cb_config_format_device(call: CallbackQuery, session: AsyncSession) ->
         if kind == "qr"
         else "📄 Открой AmneziaVPN → «＋» → выбери файл нужной локации."
     )
-    await bot.send_message(chat_id, hint)
+    await bot.send_message(chat_id, hint, reply_markup=back_kb)
     await call.answer("Отправил")
 
 
@@ -315,8 +346,10 @@ async def cb_config_format(call: CallbackQuery, session: AsyncSession) -> None:
         return
     server, conf = built
     chat_id = call.message.chat.id
+    back_kb = delivery_back_kb(peer.device_id)
 
     if kind == "file":
+        await ui.delete_message_safe(call.message)
         filename = conf_filename(server, peer.label)
         await bot.send_document(
             chat_id,
@@ -325,8 +358,10 @@ async def cb_config_format(call: CallbackQuery, session: AsyncSession) -> None:
                 f"📄 <code>{filename}</code> — файл с настройками VPN. "
                 "Открой AmneziaVPN → «＋» → выбери этот файл."
             ),
+            reply_markup=back_kb,
         )
     elif kind == "qr":
+        await ui.delete_message_safe(call.message)
         await bot.send_photo(
             chat_id,
             photo=BufferedInputFile(
@@ -337,11 +372,16 @@ async def cb_config_format(call: CallbackQuery, session: AsyncSession) -> None:
                 "«Сканировать QR-код» и наведи камеру на этот экран.\n"
                 "<i>Настраиваешь этот же телефон? Возьми «🔗 Ссылкой».</i>"
             ),
+            reply_markup=back_kb,
         )
     else:
         from bot.handlers.configs import make_vpn_link
 
         link = await make_vpn_link(session, server, peer.label, conf)
-        await bot.send_message(chat_id, t.vpn_link_msg.format(link=link))
+        link_text = t.vpn_link_msg.format(link=link)
+        if hasattr(call.message, "edit_text"):
+            await ui.edit_or_replace(call, link_text, reply_markup=back_kb)
+        else:
+            await bot.send_message(chat_id, link_text, reply_markup=back_kb)
 
     await call.answer("Отправил")

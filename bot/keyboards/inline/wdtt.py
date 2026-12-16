@@ -1,7 +1,7 @@
 """Резервное подключение (wdtt): выбор платформы, список и карточка."""
 from __future__ import annotations
 
-from aiogram.types import InlineKeyboardMarkup
+from aiogram.types import CopyTextButton, InlineKeyboardMarkup
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from bot.keyboards.inline.prefixes import CB_BAL, CB_CANCEL, CB_MENU, CB_WDTT
@@ -47,16 +47,86 @@ def wdtt_user_list_kb(
     return kb.as_markup()
 
 
-def wdtt_user_card_kb(access_id: int, can_get: bool, show_unbind: bool = False) -> InlineKeyboardMarkup:
+def wdtt_user_card_kb(access_id: int, can_get: bool, show_unbind: bool = True) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
+    sizes: list[int] = []
     if can_get:
-        kb.button(text="🔗 Получить ссылку", callback_data=f"{CB_WDTT}:mylink:{access_id}")
+        kb.button(text="🔗 Получить ссылку", callback_data=f"{CB_WDTT}:mylink:{access_id}", style="primary")
+        sizes.append(1)
         if show_unbind:
             kb.button(text="📱 Сменить устройство", callback_data=f"{CB_WDTT}:myunbind:{access_id}")
+            sizes.append(1)
         kb.button(text="🗑 Удалить", callback_data=f"{CB_WDTT}:myrevoke:{access_id}",
                   style="danger")
+        sizes.append(1)
     kb.button(text="‹ Подключения", callback_data=f"{CB_WDTT}:my")
-    kb.adjust(1)
+    kb.button(text="‹ Меню", callback_data=f"{CB_MENU}:open")
+    sizes.append(2)
+    kb.adjust(*sizes)
+    return kb.as_markup()
+
+
+def wdtt_link_kb(
+    access_id: int,
+    *,
+    link: str | None = None,
+    apk_url: str | None = None,
+) -> InlineKeyboardMarkup:
+    """Карточка ссылки резервного подключения — с кнопкой копирования и возвратом."""
+    kb = InlineKeyboardBuilder()
+    sizes: list[int] = []
+    if link and len(link) <= 256:
+        kb.button(
+            text="📋 Скопировать ссылку",
+            copy_text=CopyTextButton(text=link),
+            style="primary",
+        )
+        sizes.append(1)
+    if apk_url:
+        kb.button(text="📲 Скачать Moschata VPN", url=apk_url)
+        sizes.append(1)
+    kb.button(text="‹ Подключение", callback_data=f"{CB_WDTT}:myopen:{access_id}")
+    kb.button(text="‹ Подключения", callback_data=f"{CB_WDTT}:my")
+    sizes.append(2)
+    kb.button(text="‹ Меню", callback_data=f"{CB_MENU}:open")
+    sizes.append(1)
+    kb.adjust(*sizes)
+    return kb.as_markup()
+
+
+def wdtt_unbind_result_kb(access_id: int) -> InlineKeyboardMarkup:
+    """Возврат после отвязки резервного подключения."""
+    kb = InlineKeyboardBuilder()
+    kb.button(text="‹ Подключение", callback_data=f"{CB_WDTT}:myopen:{access_id}")
+    kb.button(text="‹ Подключения", callback_data=f"{CB_WDTT}:my")
+    kb.button(text="‹ Меню", callback_data=f"{CB_MENU}:open")
+    kb.adjust(2, 1)
+    return kb.as_markup()
+
+
+def wdtt_created_kb(
+    access_id: int,
+    *,
+    link: str | None = None,
+    apk_url: str | None = None,
+) -> InlineKeyboardMarkup:
+    """После создания резервного подключения: копирование, приложение, возврат."""
+    kb = InlineKeyboardBuilder()
+    sizes: list[int] = []
+    if link and len(link) <= 256:
+        kb.button(
+            text="📋 Скопировать ссылку",
+            copy_text=CopyTextButton(text=link),
+            style="primary",
+        )
+        sizes.append(1)
+    if apk_url:
+        kb.button(text="📲 Скачать Moschata VPN", url=apk_url)
+        sizes.append(1)
+    kb.button(text="‹ Подключения", callback_data=f"{CB_WDTT}:my")
+    kb.button(text="‹ Меню", callback_data=f"{CB_MENU}:open")
+    sizes.append(2)
+    kb.adjust(*sizes)
     return kb.as_markup()
 
 

@@ -251,6 +251,22 @@ async def sync_s3_subscriptions() -> tuple[int, int] | None:
         return None
 
 
+def update_payment_dns(new_ip: str) -> str:
+    """A DNS outage must not interrupt the remaining migration steps."""
+    if not os.path.isfile("/etc/moschata-pay/callback-active"):
+        return f"⚠️ Обнови Callback URL в Platega: https://{new_ip}/platega/webhook"
+    try:
+        job = subprocess.run(
+            ["systemctl", "restart", "moschata-pay-dns.service"],
+            timeout=40, capture_output=True,
+        )
+        if job.returncode == 0:
+            return "DuckDNS: IP подтверждён сервисом"
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return "⚠️ Проверь DNS moschata-pay.duckdns.org и вебхук Platega"
+
+
 def update_elms_redirect() -> str:
     if not os.path.exists(ELMS_UPDATE_SCRIPT):
         return ""
@@ -360,6 +376,8 @@ def main() -> None:
 
     try:
         update_network(new_ip, old_ip)
+        dns_report = update_payment_dns(new_ip)
+        log(dns_report)
         if not args.skip_cert:
             issue_ssl_certificate(new_ip)
         else:
@@ -373,7 +391,6 @@ def main() -> None:
         elms = update_elms_redirect()
         bc_res = asyncio.run(send_broadcast(args.server_id)) if args.notify else None
 
-        log(f"⚠️ ВАЖНО: Обновите Callback URL в ЛК Platega: https://{new_ip}/platega/webhook")
         log("🎉 Смена IP успешно завершена!")
 
         if args.report_tg_id:
@@ -389,7 +406,7 @@ def main() -> None:
             if bc_res is not None:
                 lines.append(f"• Рассылка: <b>{bc_res[0]}</b> доставлено, ошибок: {bc_res[1]}")
             lines.append(f"\n<pre>{html.escape(smoke[-700:])}</pre>")
-            lines.append(f"⚠️ Обнови Callback URL в Platega:\n<code>https://{new_ip}/platega/webhook</code>")
+            lines.append(html.escape(dns_report))
             asyncio.run(send_admin_report(args.report_tg_id, "\n".join(lines)))
     except Exception as exc:
         log(f"КРИТИЧЕСКАЯ ОШИБКА: {exc}")

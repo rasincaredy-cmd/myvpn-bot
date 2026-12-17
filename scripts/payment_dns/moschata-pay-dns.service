@@ -1,0 +1,16 @@
+[Unit]
+Description=Update Moschata payment DNS
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+LoadCredential=token:/etc/moschata-pay/token
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/moschata-pay-dns.py
+TimeoutStartSec=30
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateTmp=yes
+LimitCORE=0

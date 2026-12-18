@@ -5,8 +5,10 @@
 """
 from __future__ import annotations
 
+import asyncio
 import html as html_lib
 import json
+from pathlib import Path
 import re
 from typing import Any
 
@@ -139,6 +141,83 @@ def render_app_index_html(
 """
 
 
+_S3_READ_ATTEMPTS = 3
+
+
+def _notified_tag_path() -> Path:
+    return settings.data_dir / "app_mirror_notified_tag.txt"
+
+
+def should_notify_release(tag: str) -> bool:
+    """Возвращает True, если об этом релизе ещё не отправляли уведомление админу."""
+    clean = tag.strip()
+    if not clean:
+        return False
+    path = _notified_tag_path()
+    try:
+        if path.exists():
+            return path.read_text(encoding="utf-8").strip() != clean
+    except Exception:
+        pass
+    return True
+
+
+def mark_release_notified(tag: str) -> None:
+    """Запоминает тег релиза, чтобы не повторять уведомление."""
+    clean = tag.strip()
+    if not clean:
+        return
+    path = _notified_tag_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(clean, encoding="utf-8")
+    except Exception as exc:
+        logger.debug("App mirror: failed to persist notified tag {}: {}", clean, exc)
+
+
+async def _fetch_s3_latest_state(client: aiohttp.ClientSession) -> tuple[bool, str, int]:
+    """Читает текущую версию в S3 (`app/latest.json`).
+
+    Возвращает `(ok, current_tag, current_code)`:
+    - `(True, tag, code)` — ответ 200 с валидным JSON;
+    - `(True, "", 0)` — ответ 404 (файла ещё нет в бакете);
+    - `(False, "", 0)` — сетевой сбой/таймаут/5xx: состояние S3 неизвестно,
+      поэтому перезаливать зеркало и слать уведомление нельзя.
+    """
+    url = f"{settings.s3_base_url}/app/latest.json"
+    read_timeout = aiohttp.ClientTimeout(total=15, sock_connect=5)
+    for attempt in range(1, _S3_READ_ATTEMPTS + 1):
+        try:
+            async with client.get(url, timeout=read_timeout) as s3_resp:
+                if s3_resp.status == 200:
+                    cur = await s3_resp.json(content_type=None)
+                    if isinstance(cur, dict):
+                        tag = str(cur.get("versionTag") or "").strip()
+                        code = int(cur.get("versionCode") or 0)
+                        return True, tag, code
+                    logger.warning("App mirror: unexpected latest.json payload in S3")
+                    return False, "", 0
+                if s3_resp.status == 404:
+                    return True, "", 0
+                logger.debug(
+                    "App mirror: S3 latest.json HTTP {} (attempt {}/{})",
+                    s3_resp.status, attempt, _S3_READ_ATTEMPTS,
+                )
+        except Exception as exc:
+            if attempt < _S3_READ_ATTEMPTS:
+                logger.debug(
+                    "App mirror: failed to read S3 latest.json (attempt {}/{}): {}",
+                    attempt, _S3_READ_ATTEMPTS, exc,
+                )
+            else:
+                logger.warning("App mirror: S3 latest.json unreachable, skipping sync: {}", exc)
+                return False, "", 0
+        if attempt < _S3_READ_ATTEMPTS:
+            await asyncio.sleep(0.5 * attempt)
+    logger.warning("App mirror: S3 latest.json returned non-200/404, skipping sync")
+    return False, "", 0
+
+
 async def sync_android_app_mirror() -> str | None:
     """Проверяет свежий релиз на GitHub и при расхождении заливает его в Yandex S3.
 
@@ -148,20 +227,12 @@ async def sync_android_app_mirror() -> str | None:
     if not settings.s3_enabled:
         return None
 
-    timeout = aiohttp.ClientTimeout(total=180)
+    timeout = aiohttp.ClientTimeout(total=180, sock_connect=6)
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "MoschataVPN-Bot/1.0"}
     async with aiohttp.ClientSession(timeout=timeout) as client:
-        current_tag = ""
-        current_code = 0
-        try:
-            async with client.get(f"{settings.s3_base_url}/app/latest.json") as s3_resp:
-                if s3_resp.status == 200:
-                    cur = await s3_resp.json(content_type=None)
-                    if isinstance(cur, dict):
-                        current_tag = str(cur.get("versionTag") or "").strip()
-                        current_code = int(cur.get("versionCode") or 0)
-        except Exception:
-            pass
+        ok_s3, current_tag, current_code = await _fetch_s3_latest_state(client)
+        if not ok_s3:
+            return None
 
         try:
             async with client.get(GITHUB_LATEST_API, headers=headers) as gh_resp:

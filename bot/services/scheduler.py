@@ -791,12 +791,13 @@ async def run() -> None:
                         await s3_mirror.sync_all_subscriptions(s3_session)
 
                 updated_app_tag = await app_mirror.sync_android_app_mirror()
-                if updated_app_tag:
+                if updated_app_tag and app_mirror.should_notify_release(updated_app_tag):
                     for admin_id in settings.admin_ids:
                         await _notify(
                             admin_id,
                             f"📲 <b>S3-зеркало Moschata VPN обновлено до {ui.safe(updated_app_tag)}</b>",
                         )
+                    app_mirror.mark_release_notified(updated_app_tag)
             except Exception:
                 logger.exception("Scheduler S3 periodic sync failed")
 

@@ -327,6 +327,62 @@ def build_sigv4_headers(
     return f"{ep}{canonical_uri}", headers
 
 
+_S3_MAX_ATTEMPTS = 3
+_S3_RETRYABLE_STATUSES = {429, 500, 502, 503, 504}
+
+
+def _s3_timeout(total: float = 20.0, sock_connect: float = 5.0) -> aiohttp.ClientTimeout:
+    """Таймаут S3-запросов с быстрым обрывом зависшего TCP-рукопожатия."""
+    return aiohttp.ClientTimeout(total=total, sock_connect=sock_connect)
+
+
+async def _s3_request_with_retry(
+    *,
+    method: str,
+    object_key: str,
+    url: str,
+    headers: dict[str, str],
+    ok_statuses: tuple[int, ...],
+    payload: bytes | None = None,
+    http_session: aiohttp.ClientSession | None = None,
+    default_total_timeout: float = 20.0,
+) -> bool:
+    own_session = http_session is None
+    client = http_session or aiohttp.ClientSession(timeout=_s3_timeout(total=default_total_timeout))
+    try:
+        for attempt in range(1, _S3_MAX_ATTEMPTS + 1):
+            try:
+                async with client.request(method, url, data=payload, headers=headers) as resp:
+                    if resp.status in ok_statuses:
+                        return True
+                    body = await resp.text()
+                    if resp.status in _S3_RETRYABLE_STATUSES and attempt < _S3_MAX_ATTEMPTS:
+                        logger.debug(
+                            "S3 {} {} status {} (attempt {}/{}), retrying",
+                            method, object_key, resp.status, attempt, _S3_MAX_ATTEMPTS,
+                        )
+                    else:
+                        logger.warning(
+                            "S3 {} {} failed ({}): {}",
+                            method, object_key, resp.status, body[:200],
+                        )
+                        return False
+            except Exception as exc:
+                if attempt < _S3_MAX_ATTEMPTS:
+                    logger.debug(
+                        "S3 {} {} error (attempt {}/{}): {}",
+                        method, object_key, attempt, _S3_MAX_ATTEMPTS, exc,
+                    )
+                else:
+                    logger.warning("S3 {} {} error: {}", method, object_key, exc)
+                    return False
+            await asyncio.sleep(0.5 * attempt)
+        return False
+    finally:
+        if own_session:
+            await client.close()
+
+
 async def s3_put_bytes(
     object_key: str,
     payload: bytes,
@@ -344,21 +400,16 @@ async def s3_put_bytes(
         content_type=content_type,
         cache_control=cache_control,
     )
-    own_session = http_session is None
-    client = http_session or aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20))
-    try:
-        async with client.put(url, data=payload, headers=headers) as resp:
-            if resp.status not in (200, 201, 204):
-                body = await resp.text()
-                logger.warning("S3 PUT {} failed ({}): {}", object_key, resp.status, body[:200])
-                return False
-            return True
-    except Exception as exc:
-        logger.warning("S3 PUT {} error: {}", object_key, exc)
-        return False
-    finally:
-        if own_session:
-            await client.close()
+    return await _s3_request_with_retry(
+        method="PUT",
+        object_key=object_key,
+        url=url,
+        headers=headers,
+        ok_statuses=(200, 201, 204),
+        payload=payload,
+        http_session=http_session,
+        default_total_timeout=20.0,
+    )
 
 
 async def s3_delete_object(
@@ -369,21 +420,16 @@ async def s3_delete_object(
     if not settings.s3_enabled:
         return False
     url, headers = build_sigv4_headers(method="DELETE", object_key=object_key)
-    own_session = http_session is None
-    client = http_session or aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15))
-    try:
-        async with client.delete(url, headers=headers) as resp:
-            if resp.status not in (200, 202, 204, 404):
-                body = await resp.text()
-                logger.warning("S3 DELETE {} failed ({}): {}", object_key, resp.status, body[:200])
-                return False
-            return True
-    except Exception as exc:
-        logger.warning("S3 DELETE {} error: {}", object_key, exc)
-        return False
-    finally:
-        if own_session:
-            await client.close()
+    return await _s3_request_with_retry(
+        method="DELETE",
+        object_key=object_key,
+        url=url,
+        headers=headers,
+        ok_statuses=(200, 202, 204, 404),
+        payload=None,
+        http_session=http_session,
+        default_total_timeout=15.0,
+    )
 
 
 async def delete_subscription_token(
@@ -426,21 +472,29 @@ async def sync_subscription_target(
         apk_url=get_android_app_url(),
         json_url=sub_url,
     )
-    ok_json, ok_html = await asyncio.gather(
-        s3_put_bytes(
+    own_session = http_session is None
+    client = http_session or aiohttp.ClientSession(timeout=_s3_timeout())
+    try:
+        # Последовательно по одной keep-alive сессии: если TCP-рукопожатие
+        # прошло на .json, .html уходит в тот же сокет без нового handshake.
+        ok_json = await s3_put_bytes(
             f"sub/{tok}.json",
             body_json.encode("utf-8"),
             content_type="application/json; charset=utf-8",
-            http_session=http_session,
-        ),
-        s3_put_bytes(
+            http_session=client,
+        )
+        if not ok_json:
+            return False
+        ok_html = await s3_put_bytes(
             f"sub/{tok}.html",
             html_text.encode("utf-8"),
             content_type="text/html; charset=utf-8",
-            http_session=http_session,
-        ),
-    )
-    return bool(ok_json and ok_html)
+            http_session=client,
+        )
+        return bool(ok_html)
+    finally:
+        if own_session:
+            await client.close()
 
 
 async def sync_user_subscriptions(
@@ -457,7 +511,7 @@ async def sync_user_subscriptions(
         return 0
 
     own_session = http_session is None
-    client = http_session or aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20))
+    client = http_session or aiohttp.ClientSession(timeout=_s3_timeout())
     synced = 0
     try:
         if user.sub_token:
@@ -503,7 +557,7 @@ async def sync_all_subscriptions(session: AsyncSession) -> tuple[int, int]:
 
     ok_count = 0
     total = 0
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as client:
+    async with aiohttp.ClientSession(timeout=_s3_timeout()) as client:
         for u in users:
             if u.sub_token:
                 total += 1

@@ -1,6 +1,11 @@
 """Все тексты бота. HTML — бот инициализирован с ParseMode.HTML."""
 from __future__ import annotations
 
+WINDOWS_DOWNLOAD = (
+    "https://raw.githubusercontent.com/rasincaredy-cmd/amnezia-client/"
+    "windows-downloads/MoschataVPN-Windows-x64.msi"
+)
+
 # Айфон — отдельная история, и до 20.08.2026 бот отвечал на неё ссылкой на
 # документацию Amnezia. Ссылка живая и правильная, но это НЕ скачивание: человек
 # уходит на сторонний сайт читать длинную страницу вместо того, чтобы сделать то,
@@ -42,8 +47,8 @@ class t:
         "<blockquote expandable>💡 <b>Что тут есть</b>\n"
         "Наш маскот — выхухоль: её никто не может поймать, и твой трафик тоже.\n\n"
         "📱 <b>Устройства</b> — телефоны и компьютеры, на которых работает VPN. "
-        "Для Android есть фирменное приложение <b>Moschata VPN</b> (подписка в 1 клик), "
-        "а для iOS и ПК — <b>AmneziaVPN</b>.\n"
+        "Для Android и Windows есть <b>Moschata VPN</b>, "
+        "а для iOS, macOS и Linux — <b>AmneziaVPN</b>.\n"
         "⚡ <b>Резервное подключение</b> — запасной выход на те дни, когда "
         "интернет решает, что тебе хватит и госуслуг.\n"
         "🎫 <b>Подписка</b> — сроки, лимиты и смена тарифа.</blockquote>"
@@ -272,7 +277,7 @@ class t:
     device_created = (
         "🎉 <b>Устройство «{label}» добавлено</b>\n\n"
         "Осталось три шага — минуты на две.\n\n"
-        "1️⃣ Поставь <b>Moschata VPN</b> (Android) или <b>AmneziaVPN</b> (iOS, ПК)\n"
+        "1️⃣ Поставь <b>Moschata VPN</b> (Android, Windows) или <b>AmneziaVPN</b> (iOS, macOS, Linux)\n"
         "2️⃣ Вставь ссылку подписки или забери конфиг кнопками ниже\n"
         "3️⃣ Открой приложение и нажми кнопку подключения\n\n"
         "⚡ Резервное подключение уже доступно внутри подписки для дней, когда обычный VPN не справляется."
@@ -291,10 +296,11 @@ class t:
         "• 🤖 Android (классика) — <b>AmneziaVPN</b>: "
         "https://play.google.com/store/apps/details?id=org.amnezia.vpn\n"
         + IOS_INSTALL +
-        "• 💻 Компьютер (Windows / Mac / Linux) — https://amnezia.org/downloads</blockquote>\n"
+        f'• 💻 Windows x64 — <a href="{WINDOWS_DOWNLOAD}">Скачать Moschata VPN</a>. Подтверди установку службы Windows.\n'
+        "• Mac / Linux — https://amnezia.org/downloads</blockquote>\n"
         "<blockquote expandable>🧩 <b>Как подключиться по подписке или конфигу</b>\n"
         "• 🔗 <b>Подпиской (Moschata VPN)</b> — открой карточку устройства "
-        "→ «🔗 Ссылка подписки», скопируй ссылку и вставь в приложении («Серверы и подписки» → «＋» → «Из ссылки»).\n"
+        "→ «🔗 Ссылка подписки». На Windows вставь её на первом экране и нажми «Добавить подписку». На Android нажми «Добавить подписку» и вставь ссылку.\n"
         "• 🔗 <b>Ссылкой</b> — настраиваешь этот же телефон: нажми на ссылку "
         "<code>vpn://…</code>, она скопируется; в AmneziaVPN нажми «＋» и выбери "
         "«Вставить из буфера».\n"
@@ -304,7 +310,7 @@ class t:
         "<code>.conf</code>.</blockquote>\n"
         "<blockquote expandable>🤔 <b>Сделал всё, а не работает</b>\n"
         "Почти всегда это одно из трёх:\n"
-        "1. Приложение не то. На Android ставь <b>Moschata VPN</b>, на iPhone и ПК — именно <b>AmneziaVPN</b>.\n"
+        "1. Приложение не то. Для Android и Windows выбери <b>Moschata VPN</b>, для iPhone — <b>AmneziaVPN</b>.\n"
         "2. Конфиг или подписка не добавились: в списке должна появиться строка с названием страны.\n"
         "3. Конфиг добавлен, но подключение не включено: внутри приложения надо нажать кнопку подключения.\n"
         "Не помогло — жми «🆘 Поддержка», отвечает живой человек.</blockquote>"

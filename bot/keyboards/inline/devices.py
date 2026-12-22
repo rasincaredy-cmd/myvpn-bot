@@ -4,6 +4,7 @@ from __future__ import annotations
 from aiogram.types import InlineKeyboardMarkup
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
+from bot.texts.ru import WINDOWS_DOWNLOAD
 from bot.keyboards.inline.prefixes import CB_BAL, CB_CFG, CB_DEVICE, CB_MENU, CB_SUB, CB_WDTT
 
 
@@ -200,6 +201,11 @@ def subscription_kb(
     return kb.as_markup()
 
 
+def _download_buttons(kb: InlineKeyboardBuilder, apk_url: str) -> None:
+    kb.button(text="📲 Android", url=apk_url)
+    kb.button(text="💻 Windows x64", url=WINDOWS_DOWNLOAD)
+
+
 def device_created_kb(
     device_id: int | None = None,
     *,
@@ -210,8 +216,8 @@ def device_created_kb(
     kb = InlineKeyboardBuilder()
     sizes: list[int] = []
     if apk_url:
-        kb.button(text="📲 Скачать Moschata VPN", url=apk_url)
-        sizes.append(1)
+        _download_buttons(kb, apk_url)
+        sizes.append(2)
     if info_url:
         kb.button(text="🌐 Открыть в браузере", url=info_url)
         sizes.append(1)
@@ -236,8 +242,8 @@ def device_sub_kb(
     """Кнопки экрана персональной подписки конкретного устройства."""
     kb = InlineKeyboardBuilder()
     sizes: list[int] = []
-    kb.button(text="📲 Скачать Moschata VPN", url=apk_url)
-    sizes.append(1)
+    _download_buttons(kb, apk_url)
+    sizes.append(2)
     if info_url:
         kb.button(text="🌐 Открыть в браузере", url=info_url)
         sizes.append(1)

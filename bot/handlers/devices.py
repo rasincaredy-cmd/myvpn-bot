@@ -118,8 +118,9 @@ def _format_device_sub_text(
         "💡 <i>Нажми на ссылку, чтобы скопировать её.</i>",
         "",
         "<b>Как подключиться:</b>",
-        "1. Поставь приложение <b>Moschata VPN</b> (Android) или <b>AmneziaVPN / Amnezia Clean</b>.",
-        "2. Вставь эту ссылку: в приложении открой <b>«Профили» → «+» → «Из ссылки»</b>.",
+        "Скачай <b>Moschata VPN</b> для своего устройства кнопкой ниже.",
+        "💻 <b>Windows x64</b> · Установи приложение, подтверди установку службы и открой Moschata VPN. Вставь ссылку и нажми «Добавить подписку».",
+        "📲 <b>Android</b> · Нажми «Добавить подписку» и вставь ссылку.",
         "",
         f"Внутри этой ссылки — настройки <b>только для «{ui.safe(device_label)}»</b> (обычный VPN и резервное подключение). Они обновляются сами.",
     ])
@@ -343,9 +344,11 @@ async def step_device_label(message: Message, state: FSMContext, session: AsyncS
         msg_lines.append(f"<code>{lan_sub_url}</code>")
     msg_lines.extend([
         "",
-        "1️⃣ Поставь <b>Moschata VPN</b> (Android) и вставь эту ссылку: «Серверы и подписки» → «+» → «Из ссылки».",
-        f"2️⃣ {bypass_note}",
-        "3️⃣ Если пользуешься <b>AmneziaVPN</b> (iOS, ПК, роутер) — жми «📥 Конфиг (AmneziaVPN)» ниже.",
+        "Скачай <b>Moschata VPN</b> кнопкой ниже.",
+        "💻 <b>Windows x64</b> · Подтверди установку службы. Открой Moschata VPN, вставь ссылку и нажми «Добавить подписку».",
+        "📲 <b>Android</b> · Нажми «Добавить подписку» и вставь ссылку.",
+        bypass_note,
+        "Если пользуешься <b>AmneziaVPN</b> (iOS, Mac, Linux, роутер) — жми «📥 Конфиг (AmneziaVPN)» ниже.",
     ])
     kb_created = device_created_kb(
         device.id,

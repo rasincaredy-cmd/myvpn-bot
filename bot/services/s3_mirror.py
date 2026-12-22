@@ -22,6 +22,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot.config import settings
+from bot.texts.ru import WINDOWS_DOWNLOAD
 from bot.db import repo
 from bot.db.models import Device, User
 from bot.services import subscriptions
@@ -234,12 +235,14 @@ def render_subscription_info_html(
     <div class="link-box" id="subUrl">{html_lib.escape(sub_url)}</div>
 
     <button class="btn btn-primary" onclick="copyLink()">📋 Скопировать ссылку</button>
+    <a href="{WINDOWS_DOWNLOAD}" class="btn btn-secondary" style="margin-bottom: 10px;" target="_blank" rel="noreferrer noopener">💻 Скачать Moschata VPN (Windows x64)</a>
     <a href="{html_lib.escape(apk_url)}" class="btn btn-secondary" style="margin-bottom: 10px;" target="_blank" rel="noopener">📲 Скачать Moschata VPN (Android)</a>
     <a href="{html_lib.escape(json_url)}" class="btn btn-secondary">📥 Скачать конфигурацию (.json)</a>
 
     <div class="hint">
-      <b>Для Android:</b> установите <b>Moschata VPN</b> и вставьте ссылку («Серверы и подписки» → «+» → «Из ссылки»).<br>
-      <b>Для других устройств (iOS, ПК, Amnezia):</b> используйте обычные конфиги из бота или <b>Amnezia Clean</b>.
+      <b>Для Windows x64</b> · подтвердите установку службы, откройте Moschata VPN и вставьте ссылку выше. Нажмите «Добавить подписку».<br>
+      <b>Для Android:</b> установите <b>Moschata VPN</b> и добавьте подписку по ссылке.<br>
+      <b>Для других устройств (iOS, macOS, Linux):</b> используйте обычные конфиги из бота или <b>Amnezia Clean</b>.
     </div>
   </div>
 
